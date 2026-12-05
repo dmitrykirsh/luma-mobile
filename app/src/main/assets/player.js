@@ -8,6 +8,11 @@ window.lumaAnimeOnResolve=(id,raw)=>{const p=aoMobilePending.get(Number(id));if(
 function aoMobileResolve(payload){return new Promise(resolve=>{const id=++aoMobileRequestId,timer=setTimeout(()=>{aoMobilePending.delete(id);resolve({error:'NETWORK'});},30000);aoMobilePending.set(id,{resolve,timer});try{NATIVE.aoResolveAsync(JSON.stringify(payload),id);}catch{clearTimeout(timer);aoMobilePending.delete(id);resolve({error:'NETWORK'});}});}
 const npFmt = (s) => { s = Math.max(0, Math.floor(s || 0)); const h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60), x = s % 60; return (h ? h + ':' + String(m).padStart(2, '0') : m) + ':' + String(x).padStart(2, '0'); };
 const npPrefs = () => (S.player = S.player || {});
+const NP_SCREEN_MODES = [['fit', 'Вписать'], ['zoom', 'Заполнить с обрезкой'], ['fill', 'Растянуть']];
+function npScreenMode() {
+  const value = npPrefs().screen;
+  return NP_SCREEN_MODES.some(([mode]) => mode === value) ? value : 'fit';
+}
 const sprites = new Map();
 const NPI = {
   play: '<svg viewBox="0 0 24 24" class="f"><path d="M7 4.500v15l13-7.500z"/></svg>',
@@ -16,6 +21,7 @@ const NPI = {
   next: '<svg viewBox="0 0 24 24" class="f"><path d="M15.600 5H18v14h-2.400zM4 5.500v13L14.500 12z"/></svg>',
   back: '<svg viewBox="0 0 24 24"><path d="M15 5l-7 7 7 7"/></svg>',
   close: '<svg viewBox="0 0 24 24"><path d="m6 6 12 12M18 6 6 18"/></svg>',
+  screen: '<svg viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="M7 11V9h2m6 6h2v-2"/></svg>',
   check: '<svg viewBox="0 0 24 24"><path d="M5 12.500l4.500 4.500L19 7.500"/></svg>',
   rew: '<svg viewBox="0 0 24 24"><path d="M3.500 12a8.500 8.500 0 1 0 2.700-6.200"/><path d="M3 3.800v4.700h4.700"/></svg>',
   fwd: '<svg viewBox="0 0 24 24"><path d="M20.500 12a8.500 8.500 0 1 1-2.700-6.200"/><path d="M21 3.800v4.700h-4.700"/></svg>',
@@ -30,7 +36,7 @@ function npDom() {
     <div class="np-live-error hidden"><span role="status">Канал сейчас недоступен</span><button type="button" class="btn" id="npLiveRetry">Повторить</button></div>
     <div class="np-touch" id="npTouch"></div><div class="np-shade"></div>
     <div class="np-fb l"></div><div class="np-fb r"></div><div class="np-hint hidden"></div>
-    <div class="np-top"><button type="button" class="np-ib" id="npBack" aria-label="Закрыть плеер">${NPI.back}</button><div class="np-title"><b></b><span></span></div><span class="np-live-badge lv hidden" id="npLiveBadge">В эфире</span></div>
+    <div class="np-top"><button type="button" class="np-ib" id="npBack" aria-label="Закрыть плеер">${NPI.back}</button><div class="np-title"><b></b><span></span></div><span class="np-live-badge lv hidden" id="npLiveBadge">В эфире</span><button type="button" class="np-ib np-screen" id="npScreen" aria-haspopup="dialog">${NPI.screen} Экран</button></div>
     <div class="np-mid"><button class="np-ib m" id="npPrev" aria-label="Предыдущее">${NPI.prev}</button><button class="np-ib big" id="npToggle" aria-label="Пауза">${NPI.pause}</button><button class="np-ib m" id="npNext" aria-label="Следующее">${NPI.next}</button></div>
     <div class="np-sub"></div>
     <div class="np-skip hidden"><button id="npSkip"><span></span></button></div>
@@ -43,7 +49,16 @@ function npDom() {
       <div class="ml" id="npMenuBody"></div>
     </section>`;
   $('#npBack').onclick = () => npClose();
-  $('#npLiveRetry').onclick = () => { if (NP.live?.failed) tvPlay(NP.live.ch, 0, false); };
+  const screen = $('#npScreen');
+  screen.onclick = () => openMenu('screen', screen);
+  NATIVE.npSetScreenMode?.(npScreenMode());
+  $('#npLiveRetry').onclick = () => {
+    if (NP.live?.failed) tvPlay(NP.live.ch, 0, false);
+    else if (NP.reserve?.failed) {
+      const {choice, catalog, startMs, playing, speed, started} = NP.reserve;
+      aoMobileStartReserve(NP.d, NP.episode, choice, catalog, {startMs: started ? NP.st.p : startMs, playing, speed});
+    }
+  };
   $('#npToggle').onclick = () => { NATIVE.npCmd('toggle', 0); npUi(3500); };
   $('#npPrev').onclick = () => (NP.live ? tvZap(-1) : npNext(-1));
   $('#npNext').onclick = () => (NP.live ? tvZap(1) : npNext(1));
@@ -84,19 +99,8 @@ async function playItem(d, seasons, season, episode, opts = {}) {
   }
   const key = progKey(d.id, season, episode);
   const resume = opts.fromStart ? null : resumeInfo(d.id, season, episode);
-  const token = ++NP.token;
-  Object.assign(NP, { on: true, completed: false, d, seasons, season, episode, key, tr: null, sourceVideo:false, secs: [], menu: '', st: { p: 0, d: 0, pl: false, b: true, w: true }, lastSave: 0, subApplied: '', scrub: null, skipSec: null, aoAudioIndex:aoResult?Number(aoResult.audioIndex)||0:null, audioNames:[] });
   addHistory(d, season, episode);
-  npDom(); NP.live = null; clearInterval(TVD.timers.count); clearInterval(TVD.timers.head);
-  const el = $('#np'); el.classList.remove('live'); el.classList.remove('hidden'); document.body.classList.add('np'); document.documentElement.classList.add('np');
-  npApplySubSize(); npSubLast = null; window.npCue('');
-  try { NATIVE.playerMode(true); } catch {}
-  $('#np .np-load').classList.remove('hidden');
-  $('#np .np-title b').textContent = d.name;
-  $('#np .np-title span').textContent = season ? `Сезон ${season} · Серия ${episode}` : [d.year, TYPES[d.type]].filter(Boolean).join(' · ');
-  $('#npPrev').classList.toggle('hidden', !season); $('#npNext').classList.toggle('hidden', !season);
-  $('.np-chips [data-m=eps]').classList.toggle('hidden', !season);
-  closeMenu(); npUi(5000);
+  const token = npOpenVod(d, seasons, season, episode, key, {audioIndex: aoResult ? Number(aoResult.audioIndex) || 0 : null});
   if(aoResult){NP.secs=(aoResult.skips||[]).filter(x=>['op','ed'].includes(x.type)&&Number.isFinite(x.start)&&Number.isFinite(x.end)&&x.start>=0&&x.end>x.start&&x.end-x.start<=300);NATIVE.npStart(JSON.stringify({url:aoResult.url,ua:NP_UA,referer:'https://animeon.cc/',startMs:resume?Math.floor(resume.t*1000):0,subs:[]}));return;}
   let data;
   try { data = await npEmbed(d); } catch { if (token === NP.token) npFail('Не удалось получить поток'); return; }
@@ -114,7 +118,86 @@ async function playItem(d, seasons, season, episode, opts = {}) {
   urls.push(src.hls);
   NATIVE.npStart(JSON.stringify({ url: urls[0], urls, ua: NP_UA, referer: 'https://liftw.ws/', startMs: resume ? Math.floor(resume.t * 1000) : 0, subs }));
 }
+
+function npOpenVod(d, seasons, season, episode, key, {audioIndex = null, reserve = null} = {}) {
+  const token = ++NP.token;
+  Object.assign(NP, {
+    on: true, completed: false, d, seasons, season, episode, key, reserve, tr: null, sourceVideo: false,
+    secs: [], prev: null, src: null, data: null, st: { p: 0, d: 0, pl: false, b: true, w: true },
+    lastSave: 0, subApplied: '', scrub: null, skipSec: null, aoAudioIndex: audioIndex, audioNames: [], npSeason: null
+  });
+  npDom();
+  tvClean();
+  const el = $('#np');
+  el.classList.remove('hidden');
+  document.body.classList.add('np');
+  document.documentElement.classList.add('np');
+  npApplySubSize(); npSubLast = null; window.npCue('');
+  try { NATIVE.playerMode(true); } catch {}
+  $('#np .np-load').classList.remove('hidden');
+  $('#np .np-buf').classList.add('hidden');
+  $('#np .np-title b').textContent = d.name;
+  $('#np .np-title span').textContent = reserve ? `Серия ${episode} · Резерв` :
+    season ? `Сезон ${season} · Серия ${episode}` : [d.year, TYPES[d.type]].filter(Boolean).join(' · ');
+  $('#npPrev').classList.toggle('hidden', !season);
+  $('#npNext').classList.toggle('hidden', !season);
+  $('.np-chips [data-m=eps]').classList.toggle('hidden', !season);
+  paintSeek(0, 0);
+  closeMenu();
+  npUi(5000);
+  return token;
+}
+
+function aoMobileStartReserve(item, episode, choice, catalog, restore = {}) {
+  if (!choice || !NATIVE?.aoResolveReserve) { toast('Резервный плеер недоступен'); return; }
+  if (NP.on && !NP.reserve) npClose(true);
+  if (NP.reserve) {
+    if (NP.reserve.started && !NP.completed) storeProgress(NP.key, NP.st.p / 1000, NP.st.d / 1000);
+    NATIVE.aoCancelReserve(NP.token);
+    NATIVE.npStop();
+  }
+  aoMobilePlaySequence++;
+  const season = '1';
+  const key = mobileSourceProgressKey('external', choice.id, item.id, season, episode);
+  const previous = S.history.find(h => String(h.id) === String(item.id) && String(h.season) === season && Number(h.episode) === Number(episode));
+  const synced = aoMobileWasReserve(previous) && !previous.reserveId && previous.voice === choice.voice ? resumeInfo(item.id, season, episode) : null;
+  const startMs = restore.startMs ?? Math.floor((resumeInfo(key)?.t || synced?.t || 0) * 1000);
+  const reserve = { choice, catalog, startMs, playing: restore.playing ?? true, speed: restore.speed ?? 1, resolving: true };
+  const seasons = [{ season, episodes: Array.from(catalog.keys(), Number).sort((a, b) => a - b) }];
+  const token = npOpenVod(item, seasons, season, episode, key, {reserve});
+  try { NATIVE.aoResolveReserve(choice.url, token); }
+  catch { npReserveFail(); }
+}
+
+window.lumaAnimeReserveStream = (token, input) => {
+  const reserve = NP.reserve;
+  if (!NP.on || NP.token !== token || !reserve?.resolving) return;
+  reserve.resolving = false;
+  let stream;
+  try { stream = JSON.parse(input); } catch {}
+  if (!stream?.url) { npReserveFail(); return; }
+  reserve.quality = stream.quality;
+  NATIVE.npStart(JSON.stringify({
+    url: stream.url, ua: NP_UA, referer: 'https://kodikplayer.com/', startMs: reserve.startMs,
+    playing: reserve.playing, speed: reserve.speed, animeReserve: true, subs: []
+  }));
+};
+
+function npReserveFail() {
+  if (!NP.reserve) return;
+  NP.reserve.resolving = false;
+  NP.reserve.failed = true;
+  NATIVE.npStop();
+  $('#np .np-load').classList.add('hidden');
+  $('#np .np-buf').classList.add('hidden');
+  const failure = $('#np .np-live-error');
+  $('[role=status]', failure).textContent = 'Резервный поток не загрузился';
+  failure.classList.remove('hidden');
+  npUi(0);
+}
+
 function npFail(msg) {
+  if (NP.reserve) { npReserveFail(); return; }
   const d = NP.d;
   if (NP.live || NP.sourceVideo || !d || !d.iframe_uri) { toast(msg); npClose(true); return; }
   toast(msg + ' — открываем плеер сайта'); npClose(true); openEmbed(d, NP.season, NP.episode);
@@ -130,7 +213,10 @@ function openEmbed(d, season, episode) {
 }
 function npClose(silent, finished = false) {
   if (!NP.on) return;
-  try { if (!finished && !NP.completed && NP.st.d > 120000) storeProgress(NP.key, NP.st.p / 1000, NP.st.d / 1000); } catch {}
+  try { if (!finished && !NP.completed && (!NP.reserve || NP.reserve.started) && NP.st.d > 120000) storeProgress(NP.key, NP.st.p / 1000, NP.st.d / 1000); } catch {}
+  if (NP.reserve) NATIVE.aoCancelReserve(NP.token);
+  if (NP.reserve?.failed) $('#np .np-live-error [role=status]').textContent = 'Канал сейчас недоступен';
+  NP.reserve = null;
   NP.resetGesture?.(); NP.on = false; NP.token++; aoMobilePlaySequence++; clearTimeout(NP.uiT); tvClean();
   try { if (window.syncAfterPlay) syncAfterPlay(); } catch {}
   try { NATIVE.npStop(); NATIVE.playerMode(false); } catch {}
@@ -140,12 +226,16 @@ function npClose(silent, finished = false) {
   else if (typeof PG !== 'undefined') PG.at(-1)?._refreshAo?.();
 }
 window.npBack = () => { if (!NP.on) return false; if (NP.menu) { closeMenu(); return true; } npClose(); return true; };
-window.npPauseIfPlaying = () => { if (NP.on && NP.st.w) NATIVE.npCmd('pause', 0); };
+window.npPauseIfPlaying = () => {
+  if (NP.reserve?.resolving) NP.reserve.playing = false;
+  if (NP.on && NP.st.w) NATIVE.npCmd('pause', 0);
+};
 
 /* ---------- состояние от плеера ---------- */
 window.npState = (s) => {
   if (!NP.on) return;
   if (NP.live && !tvLiveState(s)) return;
+  if (NP.reserve?.resolving || NP.reserve?.failed) return;
   NP.st = s;
   const p = s.p / 1000, d = s.d / 1000;
   if (NP.completed && s.pl && d > 0 && p < d - 45) NP.completed = false;
@@ -156,11 +246,18 @@ window.npState = (s) => {
   }
   const pb = $('#npToggle'); pb.setAttribute('aria-label', s.w ? 'Пауза' : 'Воспроизвести'); const html = s.w ? NPI.pause : NPI.play; if (pb.dataset.i !== (s.w ? 'p' : 'q')) { pb.innerHTML = html; pb.dataset.i = s.w ? 'p' : 'q'; }
   npSkipCheck(p);
-  if (!NP.completed && Date.now() - NP.lastSave > 5000 && d > 120 && s.p > 3000) { NP.lastSave = Date.now(); storeProgress(NP.key, p, d); }
+  if (!NP.completed && (!NP.reserve || NP.reserve.started) && Date.now() - NP.lastSave > 5000 && d > 120 && s.p > 3000) { NP.lastSave = Date.now(); storeProgress(NP.key, p, d); }
 };
 window.npEvent = (ev, msg) => {
   if (!NP.on) return;
   if (NP.live) { tvEvent(ev, msg); return; }
+  if (NP.reserve?.resolving || NP.reserve?.failed) return;
+  if (ev === 'firstFrame' && NP.reserve && !NP.reserve.started) {
+    NP.reserve.started = true;
+    const { choice } = NP.reserve;
+    addHistory(NP.d, NP.season, NP.episode, {source:'external', voice:choice.voice, aoSlug:String(NP.d.id).slice(3), reserveId:choice.id});
+    npUi(3500);
+  }
   if (ev === 'ready') { $('#np .np-load').classList.add('hidden'); npApplyAoAudio(); npApplyPrefs(); }
   else if (ev === 'ended') { NP.completed = true; storeProgress(NP.key, 1e9, 1e9); if (!npNext(1, true)) npClose(false, true); }
   else if (ev === 'fallback') toast('Видео 1080p не запустилось, включаем обычный поток');
@@ -168,7 +265,7 @@ window.npEvent = (ev, msg) => {
   else if (ev === 'tracks') { npApplyAoAudio(); if (NP.menu) renderMenu(); npPaintChips(); }
 };
 function paintSeek(p, d) {
-  const r = Math.min(1, p / d) * 100;
+  const r = d > 0 ? Math.min(1, p / d) * 100 : 0;
   $('#np .pos').style.width = r + '%'; $('#np .knob').style.left = r + '%';
   $('#np .t0').textContent = npFmt(p); $('#np .t1').textContent = npFmt(d);
 }
@@ -196,10 +293,27 @@ function npNext(dir, finished = false) {
   const l = npList(); const i = l.findIndex(([s, e]) => String(s) === String(NP.season) && String(e) === String(NP.episode));
   if (i < 0) return false;
   const n = l[i + dir]; if (!n) return false;
-  try { if (!finished && !NP.completed && NP.st.d > 120000) storeProgress(NP.key, NP.st.p / 1000, NP.st.d / 1000); } catch {}
+  try { if (!finished && !NP.reserve && !NP.completed && NP.st.d > 120000) storeProgress(NP.key, NP.st.p / 1000, NP.st.d / 1000); } catch {}
   npPlayEpisode(n[0],n[1]); return true;
 }
-function npPlayEpisode(season,episode){const item=NP.d,list=item?._ao?.translations?.[String(episode)]||[],preferred=item?._aoSelectedVoice||S.extra?.watchPrefs?.[item?.id]?.voice;if(item?._ao&&preferred&&!list.includes(preferred)){NP.aoPendingEpisode={season,episode};openMenu('aochoose');return;}playItem(item,NP.seasons,season,episode);}
+function npPlayEpisode(season, episode) {
+  const item = NP.d;
+  if (NP.reserve) {
+    const {catalog, choice} = NP.reserve;
+    const match = catalog.get(String(episode))?.find(option => option.voice === choice.voice);
+    if (match) aoMobileStartReserve(item, episode, match, catalog);
+    else { NP.aoPendingEpisode = {season, episode}; openMenu('reservechoose'); }
+    return;
+  }
+  const list = item?._ao?.translations?.[String(episode)] || [];
+  const preferred = item?._aoSelectedVoice || S.extra?.watchPrefs?.[item?.id]?.voice;
+  if (item?._ao && preferred && !list.includes(preferred)) {
+    NP.aoPendingEpisode = {season, episode};
+    openMenu('aochoose');
+    return;
+  }
+  playItem(item, NP.seasons, season, episode);
+}
 
 /* ---------- запомненные озвучка и субтитры ---------- */
 function npAudioName(a) {
@@ -221,9 +335,10 @@ function npPaintChips() {
   let tr = {}; try { tr = JSON.parse(NATIVE.npTracks()); } catch { return; }
   const set = (m, label, val) => { const b = $(`.np-chips [data-m=${m}]`); if (b) b.innerHTML = esc(label) + (val ? ` <em>${esc(val)}</em>` : ''); };
   const aud = (tr.audio || []).find((x) => x.sel), txt = (tr.text || []).find((x) => x.sel);
-  set('audio', 'Звук', aud ? npAudioName(aud) : '');
+  set('audio', NP.reserve ? 'Озвучка' : 'Звук', NP.reserve?.choice.voice || (aud ? npAudioName(aud) : ''));
   set('subs', 'Субтитры', tr.textOff || !txt ? 'выкл' : String(txt.name || '').replace(/\s*-\s*\d+$/, ''));
-  set('quality', 'Качество', tr.autoVideo ? 'авто' + (NP.st.vh ? ' · ' + NP.st.vh + 'p' : '') : (NP.st.vh ? NP.st.vh + 'p' : ''));
+  const height = NP.st.vh || NP.reserve?.quality;
+  set('quality', 'Качество', tr.autoVideo && !NP.reserve ? 'авто' + (height ? ' · ' + height + 'p' : '') : (height ? height + 'p' : ''));
   set('speed', 'Скорость', Math.abs((tr.speed || 1) - 1) < 0.01 ? '' : (tr.speed || 1) + '×');
 }
 
@@ -377,7 +492,14 @@ function renderMenu() {
   let tr = {}; try { tr = JSON.parse(NATIVE.npTracks()); } catch {}
   const row = (label, sel, attrs, sub) => `<button class="mr ${sel ? 'on' : ''}" ${attrs}><i>${sel ? NPI.check : ''}</i><span>${esc(label)}</span>${sub ? `<small>${esc(sub)}</small>` : ''}</button>`;
   let html = '', title = '';
-  if(NP.menu==='aochoose'){
+  if (NP.reserve && (NP.menu === 'audio' || NP.menu === 'reservechoose')) {
+    const changingEpisode = NP.menu === 'reservechoose';
+    const ep = changingEpisode ? NP.aoPendingEpisode.episode : NP.episode;
+    const choices = NP.reserve.catalog.get(String(ep)) || [];
+    title = changingEpisode ? 'Озвучка · серия ' + ep : 'Озвучка';
+    html = choices.map((choice, i) => row(choice.voice, !changingEpisode && choice.voice === NP.reserve.choice.voice,
+      `data-ao-reserve-track="${i}"`)).join('') || '<div class="me">Озвучек нет</div>';
+  } else if(NP.menu==='aochoose'){
     const pending=NP.aoPendingEpisode,list=NP.d?._ao?.translations?.[String(pending?.episode)]||[];title='Озвучка · серия '+(pending?.episode||'');html='<div class="me">Предыдущая озвучка недоступна. Выберите другую.</div>'+(list.length?list.map((v,i)=>row(v,false,`data-ao-next-voice="${i}"`)).join(''):'<div class="me">Для этой серии нет доступных озвучек</div>');
   } else if (NP.menu === 'audio') {
     if(NP.d?._ao){title='Озвучка';const list=NP.d._ao.translations?.[String(NP.episode)]||[];html=list.length?list.map((v,i)=>row(v,v===NP.d._aoSelectedVoice,`data-ao-audio="${i}"`)).join(''):'<div class="me">Озвучек нет</div>';}
@@ -395,6 +517,10 @@ function renderMenu() {
   } else if (NP.menu === 'speed') {
     title = 'Скорость';
     html = NP_SPEEDS.map((x) => row(x === 1 ? 'Обычная' : x + '×', Math.abs((tr.speed || 1) - x) < 0.01, `data-nspeed="${x}"`)).join('');
+  } else if (NP.menu === 'screen') {
+    title = 'Экран';
+    const active = npScreenMode();
+    html = NP_SCREEN_MODES.map(([mode, label]) => row(label, mode === active, `data-nscreen="${mode}" aria-pressed="${mode === active}"`)).join('');
   } else if (NP.menu === 'eps') {
     title = 'Серии';
     const cur = NP.npSeason || NP.season, sObj = NP.seasons.find((s) => String(s.season) === String(cur)) || NP.seasons[0];
@@ -405,6 +531,30 @@ function renderMenu() {
 }
 function onMenuClick(e) {
   const el = e.target.closest('button'); if (!el) return;
+  const screenMode = el.dataset.nscreen;
+  if (screenMode && NP.menu === 'screen') {
+    if (!NP_SCREEN_MODES.some(([mode]) => mode === screenMode)) return;
+    if (npPrefs().screen !== screenMode) {
+      NATIVE.npSetScreenMode?.(screenMode);
+      npPrefs().screen = screenMode;
+      save(true);
+    }
+    closeMenu();
+    return;
+  }
+  if (el.dataset.aoReserveTrack !== undefined && NP.reserve) {
+    const {catalog, choice} = NP.reserve;
+    const changingEpisode = NP.menu === 'reservechoose';
+    const episode = changingEpisode ? NP.aoPendingEpisode.episode : NP.episode;
+    const selected = catalog.get(String(episode))?.[Number(el.dataset.aoReserveTrack)];
+    closeMenu();
+    if (!selected || (!changingEpisode && selected === choice)) return;
+    let speed = 1;
+    try { speed = JSON.parse(NATIVE.npTracks()).speed || 1; } catch {}
+    aoMobileStartReserve(NP.d, episode, selected, catalog,
+      changingEpisode ? {speed} : {startMs:NP.st.p, playing:NP.st.w, speed});
+    return;
+  }
   if(el.dataset.aoNextVoice!==undefined && NP.aoPendingEpisode){const pending=NP.aoPendingEpisode,voice=(NP.d?._ao?.translations?.[String(pending.episode)]||[])[Number(el.dataset.aoNextVoice)];if(voice){NP.aoPendingEpisode=null;closeMenu();playItem(NP.d,NP.seasons,pending.season,pending.episode,{voice});}return;}
   if(el.dataset.aoAudio!==undefined && NP.d?._ao){const voice=(NP.d._ao.translations?.[String(NP.episode)]||[])[Number(el.dataset.aoAudio)];if(voice&&voice!==NP.d._aoSelectedVoice){try{if(!NP.completed&&NP.st.d>120000)storeProgress(NP.key,NP.st.p/1000,NP.st.d/1000);}catch{}closeMenu();playItem(NP.d,NP.seasons,NP.season,NP.episode,{voice});}else closeMenu();return;}
   if (el.dataset.tvplay) { const c = mobileTvChannel(el.dataset.tvplay); closeMenu(); if (c) tvPlay(c); return; }
@@ -421,7 +571,7 @@ function onMenuClick(e) {
   }
   if (el.dataset.nspeed) { NATIVE.npCmd('speed', +el.dataset.nspeed); setTimeout(() => { closeMenu(); npPaintChips(); }, 150); return; }
   if (el.dataset.nseason) { NP.npSeason = el.dataset.nseason; renderMenu(); return; }
-  if (el.dataset.nep) { const sn = el.dataset.nsn, ep = el.dataset.nep; NP.npSeason = null; closeMenu(); try { if (!NP.completed && NP.st.d > 120000) storeProgress(NP.key, NP.st.p / 1000, NP.st.d / 1000); } catch {} npPlayEpisode(sn,ep); }
+  if (el.dataset.nep) { const sn = el.dataset.nsn, ep = el.dataset.nep; NP.npSeason = null; closeMenu(); try { if (!NP.reserve && !NP.completed && NP.st.d > 120000) storeProgress(NP.key, NP.st.p / 1000, NP.st.d / 1000); } catch {} npPlayEpisode(sn,ep); }
 }
 
 /* ---------- трейлер с Rutube: тот же нативный плеер, без серий ---------- */

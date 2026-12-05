@@ -300,45 +300,7 @@ function aoMobileReserveCatalog(translations) {
   return episodes;
 }
 
-let aoMobileReserveSession = null;
-let aoMobileReserveToken = 0;
 const aoMobileWasReserve = history => history?.source === 'external' || history?.source === 'reserve';
-function aoMobileStartReserve(item, episode, choice) {
-  if (!NATIVE?.aoOpenReserve) { toast('Резервный плеер недоступен'); return; }
-  if (NP.on) npClose(true);
-  aoMobilePlaySequence++;
-  const key = mobileSourceProgressKey('external',choice.id,item.id,'1',episode);
-  const token = ++aoMobileReserveToken;
-  const previous = S.history.find(h=>String(h.id)===String(item.id)&&String(h.season)==='1'&&Number(h.episode)===episode);
-  const synced = aoMobileWasReserve(previous) && !previous.reserveId && previous.voice===choice.voice ? resumeInfo(item.id,'1',episode) : null;
-  const offset = resumeInfo(key)?.t || synced?.t || 0;
-  aoMobileReserveSession = {token,item,episode,choice,key,offset,awaitingOffset:offset>0,started:false,finished:false};
-  const title = `${item.name} · Серия ${episode} · ${choice.voice}`;
-  try { NATIVE.aoOpenReserve(choice.url,title,offset,token); }
-  catch { aoMobileReserveSession = null; toast('Не удалось открыть резервный плеер'); }
-}
-
-function lumaAnimeReservePlayback(token,input) {
-  const ctx = aoMobileReserveSession;
-  if (ctx?.token !== token) return;
-  let data;
-  try { data = JSON.parse(input); } catch { return; }
-  if (data?.state === 'closed') {
-    aoMobileReserveSession = null;
-    if (ctx.started) { refreshAfterPlay(); window.syncAfterPlay?.(); }
-    return;
-  }
-  if (!data || data.state !== 'progress' || ctx.finished || !Number.isFinite(data.time) || !Number.isFinite(data.duration)
-      || data.time < 1 || data.time > data.duration + 2 || data.duration < 120 || data.duration > 86400) return;
-  if (ctx.awaitingOffset && data.time < ctx.offset - 1) return;
-  ctx.awaitingOffset = false;
-  if (!ctx.started) {
-    ctx.started = true;
-    addHistory(ctx.item,'1',ctx.episode,{source:'external',voice:ctx.choice.voice,aoSlug:String(ctx.item.id).slice(3),reserveId:ctx.choice.id});
-  }
-  storeProgress(ctx.key,data.time,data.duration);
-  ctx.finished = data.time > data.duration - 45;
-}
 async function openAoMobileDetails(slug, opts = {}, existingPg = null) {
   const pg = existingPg || pushPage();
   pg.classList.add('mobile-title-page');
@@ -421,7 +383,7 @@ async function openAoMobileDetails(slug, opts = {}, existingPg = null) {
       const other = alternatives.length ? `<p class="sub">Резервный плеер · Kodik</p><div class="ao-genre-list">${alternatives.map(({voice},i)=>`<button class="chip" data-ao-reserve-voice="${i}">${esc(voice)}</button>`).join('')}</div>` : '';
       const sheet = openSheet(`<h3>Серия ${n}</h3>${sourceId?`<button class="btn primary ao-resume-source" data-ao-resume-source>Продолжить · ${h.source==='vk'?'VK Видео':'Rutube'}</button>`:''}${primary}${other}${!list.length&&!alternatives.length?'<p class="sub">Нет доступных озвучек.</p>':''}`);
       $$('[data-ao-voice]',sheet).forEach(b=>b.onclick=()=>{closeSheet();playPrimary(n,list[Number(b.dataset.aoVoice)]);});
-      $$('[data-ao-reserve-voice]',sheet).forEach(b=>b.onclick=()=>{closeSheet();aoMobileStartReserve(item,n,alternatives[Number(b.dataset.aoReserveVoice)]);});
+      $$('[data-ao-reserve-voice]',sheet).forEach(b=>b.onclick=()=>{closeSheet();aoMobileStartReserve(item,n,alternatives[Number(b.dataset.aoReserveVoice)],reserve);});
       $('[data-ao-resume-source]',sheet)?.addEventListener('click',()=>{closeSheet();playMobileSource(h.source,item,'1',n,{id:sourceId,title:item.name});});
     };
     const showReserve = () => {
@@ -447,7 +409,7 @@ async function openAoMobileDetails(slug, opts = {}, existingPg = null) {
         const lastReserve=aoMobileWasReserve(h)&&alternatives.find(choice=>choice.voice===h.voice&&(!h.reserveId||choice.id===h.reserveId));
         if (sourceId) playMobileSource(h.source,item,'1',n,{id:sourceId,title:item.name});
         else if (h?.source==='vk'||h?.source==='rutube') openMobileSource(h.source,item,'1',n,seasons);
-        else if (lastReserve) aoMobileStartReserve(item,n,lastReserve);
+        else if (lastReserve) aoMobileStartReserve(item,n,lastReserve,reserve);
         else if (primaryVoices(n).length) playPrimary(n);
         else pickEpisode(n,true);
         return;

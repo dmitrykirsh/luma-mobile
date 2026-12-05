@@ -67,7 +67,7 @@ class MainActivity : Activity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         val l = linkOf(intent); if (l.isEmpty()) return
-        animeReserve?.close()
+        animeReserve?.cancel(notify = true)
         val (id, p) = l.split(',')
         js("window.lumaOpen && window.lumaOpen($id,${p == "1"})")
     }
@@ -159,8 +159,8 @@ class MainActivity : Activity() {
         googleOverview = GoogleOverview(this, rootLayout) { id, result ->
             js("window.lumaGoogleOverviewResult?.($id,${JSONObject.quote(result.toString())})")
         }
-        animeReserve = AnimeReservePlayer(rootLayout, loader, ::applyPlayerMode) { request, result ->
-            js("window.lumaAnimeReservePlayback?.($request,${JSONObject.quote(result.toString())})")
+        animeReserve = AnimeReservePlayer(rootLayout) { request, result ->
+            js("window.lumaAnimeReserveStream?.($request,${JSONObject.quote(result.toString())})")
         }
         setContentView(rootLayout)
         np = NativePlayer(this, rootLayout) { code -> js(code) }
@@ -178,11 +178,10 @@ class MainActivity : Activity() {
         callback?.onCustomViewHidden()
     }
 
-    override fun onPause() { super.onPause(); animeReserve?.pause(); js("window.lumaPause && window.lumaPause(); window.lumaYoutubePause?.()") }
+    override fun onPause() { super.onPause(); animeReserve?.cancel(notify = true); js("window.lumaPause && window.lumaPause(); window.lumaYoutubePause?.()") }
 
     @Deprecated("Deprecated in Java")
     override fun onBackPressed() {
-        if (animeReserve?.close() == true) return
         if (youtubeCustomView != null) { hideYoutubeCustomView(); return }
         web.evaluateJavascript("window.lumaBack ? window.lumaBack() : false") { r -> if (r != "true") finish() }
     }
@@ -194,7 +193,7 @@ class MainActivity : Activity() {
     override fun onResume() { super.onResume(); if (::web.isInitialized) js("window.lumaReminderPermissionChanged?.()") }
 
     override fun onDestroy() {
-        animeReserve?.close(false)
+        animeReserve?.cancel()
         animeReserve = null
         googleOverview?.cancel()
         googleOverview = null
@@ -247,8 +246,11 @@ class MainActivity : Activity() {
         @JavascriptInterface fun aoResolveAsync(input: String, requestId: Int) {
             Thread { val result = animeOn.resolve(input); js("window.lumaAnimeOnResolve?.($requestId,${JSONObject.quote(result)})") }.start()
         }
-        @JavascriptInterface fun aoOpenReserve(url: String, title: String, offset: Int, requestId: Int) {
-            runOnUiThread { animeReserve?.open(url, title, offset, requestId) }
+        @JavascriptInterface fun aoResolveReserve(url: String, requestId: Int) {
+            runOnUiThread { animeReserve?.resolve(url, requestId) }
+        }
+        @JavascriptInterface fun aoCancelReserve(requestId: Int) {
+            runOnUiThread { animeReserve?.cancel(requestId) }
         }
         @JavascriptInterface fun remindersEnabled(): Boolean = MobileReminders.enabled(this@MainActivity)
         @JavascriptInterface fun remindersMarkShown(id: String, start: Double): Boolean = MobileReminders.markShownInApp(this@MainActivity, id, start.toLong())
@@ -397,6 +399,7 @@ class MainActivity : Activity() {
         // нативный плеер: все вызовы из JS переносим в главный поток
         @JavascriptInterface fun npStart(json: String) { runOnUiThread { try { np.start(json) } catch (e: Exception) { js("window.npEvent && window.npEvent('error'," + JSONObject.quote(e.toString()) + ")") } } }
         @JavascriptInterface fun npCmd(name: String, arg: Double) { runOnUiThread { np.cmd(name, arg) } }
+        @JavascriptInterface fun npSetScreenMode(mode: String) { runOnUiThread { np.setScreenMode(mode) } }
         @JavascriptInterface fun npSelect(kind: String, g: Int, t: Int) { runOnUiThread { np.select(kind, g, t) } }
         @JavascriptInterface fun npTracks(): String = onMain { np.tracks() }
         @JavascriptInterface fun npAv1(): Boolean = onMain { np.av1Hw() }

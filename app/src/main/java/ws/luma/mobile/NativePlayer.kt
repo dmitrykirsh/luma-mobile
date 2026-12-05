@@ -17,13 +17,18 @@ import androidx.media3.common.Player
 import androidx.media3.common.TrackSelectionOverride
 import androidx.media3.common.Tracks
 import androidx.media3.datasource.DefaultHttpDataSource
+import androidx.media3.datasource.okhttp.OkHttpDataSource
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.hls.HlsDataSourceFactory
+import androidx.media3.exoplayer.hls.HlsMediaSource
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
+import okhttp3.OkHttpClient
 import org.json.JSONArray
 import org.json.JSONObject
+import java.util.concurrent.TimeUnit
 
 /**
  * Нативный плеер (Media3/ExoPlayer) под прозрачным WebView: видео рисуется системой, а кнопки, список серий и меню
@@ -35,6 +40,16 @@ class NativePlayer(private val activity: Activity, private val root: FrameLayout
     private val handler = Handler(Looper.getMainLooper())
     private var view: PlayerView? = null
     private var gen = 0
+    private var videoResizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
+    private val reserveHttp by lazy {
+        OkHttpClient.Builder()
+            .connectTimeout(12, TimeUnit.SECONDS)
+            .readTimeout(20, TimeUnit.SECONDS)
+            .build()
+    }
+    private val reservePlaylistHttp by lazy {
+        reserveHttp.newBuilder().callTimeout(2500, TimeUnit.MILLISECONDS).build()
+    }
 
     private val ticker = object : Runnable {
         override fun run() { push(); handler.postDelayed(this, 500) }
@@ -44,7 +59,7 @@ class NativePlayer(private val activity: Activity, private val root: FrameLayout
         view?.let { return it }
         val v = PlayerView(activity).apply {
             useController = false
-            resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
+            resizeMode = videoResizeMode
             setShutterBackgroundColor(Color.BLACK)
             setKeepContentOnPlayerReset(false)
             subtitleView?.visibility = android.view.View.GONE   // субтитры рисует веб-интерфейс (npCue): так они совпадают с остальным оформлением
@@ -55,16 +70,23 @@ class NativePlayer(private val activity: Activity, private val root: FrameLayout
         return v
     }
 
+    fun setScreenMode(mode: String) {
+        videoResizeMode = when (mode) {
+            "fit" -> AspectRatioFrameLayout.RESIZE_MODE_FIT
+            "zoom" -> AspectRatioFrameLayout.RESIZE_MODE_ZOOM
+            "fill" -> AspectRatioFrameLayout.RESIZE_MODE_FILL
+            else -> return
+        }
+        view?.resizeMode = videoResizeMode
+    }
+
     /** json: { url, ua, referer, startMs, live, subs:[{url,name,lang}] } */
     fun start(json: String) {
         val o = JSONObject(json)
         stopInternal()
         val myGen = ++gen
-        val http = DefaultHttpDataSource.Factory()
-            .setUserAgent(o.optString("ua", "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 Chrome/130 Safari/537.36"))
-            .setAllowCrossProtocolRedirects(true)
-            .setConnectTimeoutMs(12000).setReadTimeoutMs(20000)
-        o.optString("referer").takeIf { it.isNotEmpty() }?.let { http.setDefaultRequestProperties(mapOf("Referer" to it)) }
+        val userAgent = o.optString("ua", "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 Chrome/130 Safari/537.36")
+        val referer = o.optString("referer")
         val subs = ArrayList<MediaItem.SubtitleConfiguration>()
         val sa = o.optJSONArray("subs") ?: JSONArray()
         for (i in 0 until sa.length()) {
@@ -80,11 +102,30 @@ class NativePlayer(private val activity: Activity, private val root: FrameLayout
         var urlIdx = 0
         fun itemAt(i: Int) = MediaItem.Builder().setUri(urlList[i]).setSubtitleConfigurations(subsList).build()
         val item = itemAt(0)
-        val load = DefaultLoadControl.Builder().setBufferDurationsMs(20000, 60000, 1500, 3000).build()
-        val p = ExoPlayer.Builder(activity).setMediaSourceFactory(DefaultMediaSourceFactory(http)).setLoadControl(load).build()
+        val reserve = o.optBoolean("animeReserve")
+        val load = DefaultLoadControl.Builder().setBufferDurationsMs(20000, 60000, if (reserve) 1000 else 1500, 3000).build()
+        val mediaSources = if (reserve) {
+            val headers = mapOf("Referer" to referer)
+            val segments = OkHttpDataSource.Factory(reserveHttp).setUserAgent(userAgent).setDefaultRequestProperties(headers)
+            val playlists = OkHttpDataSource.Factory(reservePlaylistHttp).setUserAgent(userAgent).setDefaultRequestProperties(headers)
+            // A stalled CDN redirect or playlist should trigger Media3's first retry promptly. Segments keep their read timeout.
+            HlsMediaSource.Factory(HlsDataSourceFactory { type ->
+                (if (type == C.DATA_TYPE_MANIFEST) playlists else segments).createDataSource()
+            })
+        } else {
+            val http = DefaultHttpDataSource.Factory().setUserAgent(userAgent)
+                .setAllowCrossProtocolRedirects(true).setConnectTimeoutMs(12000).setReadTimeoutMs(20000)
+            if (referer.isNotEmpty()) http.setDefaultRequestProperties(mapOf("Referer" to referer))
+            DefaultMediaSourceFactory(http)
+        }
+        val p = ExoPlayer.Builder(activity).setMediaSourceFactory(mediaSources).setLoadControl(load).build()
         p.trackSelectionParameters = p.trackSelectionParameters.buildUpon()
             .setPreferredAudioLanguage("ru").setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true).build()   // субтитры выключены, пока не выбрали
         p.addListener(object : Player.Listener {
+            override fun onRenderedFirstFrame() {
+                if (reserve && myGen == gen) js("window.npEvent?.('firstFrame')")
+            }
+
             override fun onPlaybackStateChanged(state: Int) {
                 if (myGen != gen) return
                 if (state == Player.STATE_ENDED) js("window.npEvent && window.npEvent('ended')")
@@ -113,7 +154,9 @@ class NativePlayer(private val activity: Activity, private val root: FrameLayout
         view?.visibility = android.view.View.VISIBLE
         if (o.optBoolean("live")) p.setMediaItem(item)
         else p.setMediaItem(item, o.optLong("startMs", 0L))
-        p.prepare(); p.playWhenReady = true
+        val speed = o.optDouble("speed", 1.0).toFloat()
+        if (speed in 0.25f..3f && speed != 1f) p.playbackParameters = PlaybackParameters(speed)
+        p.prepare(); p.playWhenReady = o.optBoolean("playing", true)
         player = p
         handler.removeCallbacks(ticker); handler.post(ticker)
     }

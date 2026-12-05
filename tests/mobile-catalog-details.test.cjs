@@ -185,24 +185,61 @@ test('AnimeOn reserves only provider-listed Kodik voices for the exact episode',
   assert.equal(episodes.get('1')[0].url,'https://kodikplayer.com/seria/166723/5299/720p');
 });
 
-test('reserve progress acknowledges the seek, preserves primary progress and accepts deliberate rewinds', () => {
-  const ctx = animeFixture(null), writes = [], history = [], launches = [];
+function reservePlayerFixture() {
+  const ctx = animeFixture(null), writes = [], history = [], launches = [], native = [], canceled = [], nodes = new Map();
+  const select = sel => {
+    if (!nodes.has(sel)) {
+      const classes = new Set();
+      nodes.set(sel, {style:{},dataset:{},classList:{
+        add: (...items) => items.forEach(x=>classes.add(x)), remove: (...items) => items.forEach(x=>classes.delete(x)),
+        contains: x=>classes.has(x), toggle: (x,on) => on ? classes.add(x) : classes.delete(x)
+      },setAttribute(){}});
+    }
+    return nodes.get(sel);
+  };
   Object.assign(ctx, {
-    item:{id:'ao:queen',name:'Клинок королевы'}, choice:{id:'123',voice:'AniDUB',url:'https://kodikplayer.com/seria/123/xyz/720p'},
-    NATIVE:{aoOpenReserve:(...args)=>launches.push(args)}, NP:{on:false}, S:{history:[]},
-    aoMobilePlaySequence:0, mobileSourceProgressKey:(provider,video,id,s,e)=>`${provider}~${video}~${id}:${s}:${e}`,
-    resumeInfo:key=>key==='external~123~ao:queen:1:1'?{t:175,d:1200}:null, storeProgress:(...args)=>writes.push(args), addHistory:(...args)=>history.push(args)
+    window:{}, $:select, document:{body:select('body'),documentElement:select('html')}, setTimeout:()=>0, clearTimeout(){},
+    item:{id:'ao:queen',name:'Клинок королевы'},
+    choice:{id:'123',voice:'AniDUB',url:'https://kodikplayer.com/seria/123/xyz/720p'},
+    next:{id:'789',voice:'AniDUB',url:'https://kodikplayer.com/seria/789/xyz/720p'},
+    NATIVE:{
+      aoResolveReserve:(...args)=>launches.push(args),aoCancelReserve:id=>canceled.push(id),
+      npStart:p=>native.push(JSON.parse(p)),npStop(){},npTracks:()=>'{}',playerMode(){}
+    },
+    S:{history:[]},NP_UA:'UA',tvClean(){},mobileSourceProgressKey:(provider,video,id,s,e)=>`${provider}~${video}~${id}:${s}:${e}`,
+    resumeInfo:key=>key==='external~123~ao:queen:1:1'?{t:175,d:1200}:null,
+    storeProgress:(...args)=>writes.push(args),addHistory:(...args)=>history.push(args)
   });
-  runInContext('aoMobileStartReserve(item,1,choice)',ctx);
-  assert.equal(launches[0][2],175);
-  const feedback = (token,time) => runInContext(`lumaAnimeReservePlayback(${token},JSON.stringify({state:'progress',time:${time},duration:1200}))`,ctx);
-  feedback(0,201);
-  feedback(1,2);
-  assert.equal(writes.length,0);
+  runInContext(read('player.js') + '\nnpDom=()=>{}; this.catalog=new Map([["1",[choice]],["2",[next]]]);',ctx);
+  return {ctx, writes, history, launches, native, canceled, select, run:expr=>runInContext(expr,ctx)};
+}
+
+test('reserve stream opens in the Luma player, resumes its own position, and records it after the first frame', () => {
+  const {run,writes,history,launches,native,select} = reservePlayerFixture();
+  run('aoMobileStartReserve(item,1,choice,catalog)');
+  assert.equal(select('#np .np-title span').textContent,'Серия 1 · Резерв');
+  assert.equal(launches[0][1],1);
+  run('window.lumaAnimeReserveStream(0, JSON.stringify({url:"unexpected"}))');
+  assert.equal(native.length,0);
+  run('window.lumaAnimeReserveStream(1, JSON.stringify({url:"https://s.solodcdn.com/playlist.m3u8",quality:720}))');
+  assert.equal(native[0].startMs,175000);
+  assert.equal(native[0].animeReserve,true);
+  assert.equal(native[0].referer,'https://kodikplayer.com/');
+  run('window.npState({p:175000,d:1200000,b:false,w:true,pl:true})');
   assert.equal(history.length,0);
-  feedback(1,175);
-  feedback(1,70);
-  assert.deepEqual(writes,[['external~123~ao:queen:1:1',175,1200],['external~123~ao:queen:1:1',70,1200]]);
+  assert.equal(writes.length,0);
+  run('window.npEvent("firstFrame"); window.npEvent("firstFrame"); window.npState({p:70000,d:1200000,b:false,w:true,pl:true})');
   assert.equal(history.length,1);
   assert.equal(history[0][3].source,'external');
+  assert.equal(history[0][3].reserveId,'123');
+  assert.deepEqual(writes,[['external~123~ao:queen:1:1',70,1200]]);
+});
+
+test('replacing or closing a pending reserve episode discards stale stream callbacks', () => {
+  const {run,launches,native,canceled} = reservePlayerFixture();
+  run('aoMobileStartReserve(item,1,choice,catalog); npPlayEpisode("1",2)');
+  assert.equal(launches[1][0],'https://kodikplayer.com/seria/789/xyz/720p');
+  run('window.lumaAnimeReserveStream(1, JSON.stringify({url:"unexpected"})); npClose(true); window.lumaAnimeReserveStream(2, JSON.stringify({url:"also unexpected"}))');
+  assert.deepEqual(canceled,[1,2]);
+  assert.equal(native.length,0);
 });
