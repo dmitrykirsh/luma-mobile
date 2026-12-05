@@ -25,10 +25,12 @@ import androidx.media3.exoplayer.hls.HlsMediaSource
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
+import okhttp3.Call
 import okhttp3.OkHttpClient
 import org.json.JSONArray
 import org.json.JSONObject
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * Нативный плеер (Media3/ExoPlayer) под прозрачным WebView: видео рисуется системой, а кнопки, список серий и меню
@@ -49,6 +51,12 @@ class NativePlayer(private val activity: Activity, private val root: FrameLayout
     }
     private val reservePlaylistHttp by lazy {
         reserveHttp.newBuilder().callTimeout(2500, TimeUnit.MILLISECONDS).build()
+    }
+    private val reserveStartupSegmentHttp by lazy {
+        reserveHttp.newBuilder()
+            .connectTimeout(3500, TimeUnit.MILLISECONDS)
+            .readTimeout(3500, TimeUnit.MILLISECONDS)
+            .build()
     }
 
     private val ticker = object : Runnable {
@@ -106,7 +114,13 @@ class NativePlayer(private val activity: Activity, private val root: FrameLayout
         val load = DefaultLoadControl.Builder().setBufferDurationsMs(20000, 60000, if (reserve) 1000 else 1500, 3000).build()
         val mediaSources = if (reserve) {
             val headers = mapOf("Referer" to referer)
-            val segments = OkHttpDataSource.Factory(reserveHttp).setUserAgent(userAgent).setDefaultRequestProperties(headers)
+            // Retry a stalled initial segment sooner. The retry and subsequent requests keep the usual idle timeout.
+            val firstSegmentAttempt = AtomicBoolean(true)
+            val segmentCalls = Call.Factory { request ->
+                val client = if (firstSegmentAttempt.getAndSet(false)) reserveStartupSegmentHttp else reserveHttp
+                client.newCall(request)
+            }
+            val segments = OkHttpDataSource.Factory(segmentCalls).setUserAgent(userAgent).setDefaultRequestProperties(headers)
             val playlists = OkHttpDataSource.Factory(reservePlaylistHttp).setUserAgent(userAgent).setDefaultRequestProperties(headers)
             // A stalled CDN redirect or playlist should trigger Media3's first retry promptly. Segments keep their read timeout.
             HlsMediaSource.Factory(HlsDataSourceFactory { type ->
