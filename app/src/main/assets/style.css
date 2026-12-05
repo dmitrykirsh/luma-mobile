@@ -558,6 +558,7 @@ html{scrollbar-width:none}
 }
 .mobile-title-page .mobile-detail-header h1.has-logo{font-size:0}
 .mobile-title-page .mobile-detail-header .logo-img{width:auto;max-height:52px;filter:none}
+.mobile-title-page .mobile-detail-header .mobile-anime-title-logo{display:block;max-height:64px;margin:6px 0 8px;filter:drop-shadow(0 2px 6px #0009)}
 .mobile-title-page .mobile-detail-header .orig{
   margin-top:4px;
   color:#a7adbd;

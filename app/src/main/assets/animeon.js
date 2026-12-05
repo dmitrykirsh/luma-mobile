@@ -2,6 +2,7 @@
 /* Данные AnimeOn. Интерфейс и плеер подключаются отдельными этапами. */
 const AO_MOBILE_HOSTS = ['https://api.animeon.cloud', 'https://api.animeon.co'];
 const aoMobileCache = new Map();
+const aoMobileValidSlug = slug => typeof slug === 'string' && /^[a-z0-9_-]{1,200}$/i.test(slug);
 let aoMobileHost = AO_MOBILE_HOSTS[0];
 function aoMobileImage(path) {
   if (typeof path !== 'string') return '';
@@ -48,7 +49,7 @@ async function aoMobileCatalog({page = 1, limit = 24, sort = 'popular', status =
   return {items: (data.items || []).filter(x => x?.anime_url).map(aoMobileCompact), total: Number(data.total_count) || 0};
 }
 async function aoMobileDetails(slug) {
-  if (!/^[a-z0-9_-]{1,200}$/i.test(String(slug))) throw new Error('Некорректный адрес аниме');
+  if (!aoMobileValidSlug(slug)) throw new Error('Некорректный адрес аниме');
   const path = '/api/anime/' + encodeURIComponent(slug), value = await aoMobileGet(path, 600000);
   if (!value || typeof value !== 'object' || Array.isArray(value) || !(value.title || value.material_data?.anime_title)) { aoMobileCache.delete(path); throw new Error('BAD_DETAILS'); }
   return value;
@@ -157,6 +158,41 @@ async function aoMobileTmdbMatch(item,stillActive=()=>true){
   for(const q of queries){if(!stillActive())return null;const params={query:q};if(year)params[kind==='tv'?'first_air_date_year':'year']=year;let j=await tmdb('/search/'+kind,params);if(kind==='tv'&&year){delete params.first_air_date_year;const more=await tmdb('/search/'+kind,params);j={results:[...(j.results||[]),...(more.results||[])]};}for(const x of j.results||[]){if(Array.isArray(x.genre_ids)&&!x.genre_ids.includes(16))continue;const actual=[x.name,x.title,x.original_name,x.original_title].map(aoMobileMatchName).filter(Boolean),y=Number(String(x.first_air_date||x.release_date||'').slice(0,4))||0;if(names.some(n=>actual.includes(n))&&(!year||kind==='tv'||y===year))candidates.set(String(x.id),{x,y});}}
   const ranked=[...candidates.values()].sort((a,b)=>Math.abs((a.y||0)-year)-Math.abs((b.y||0)-year));if(!ranked.length)return null;if(ranked.length>1&&(!year||!ranked[0].y||Math.abs(ranked[0].y-year)===Math.abs(ranked[1].y-year)))return null;return {kind,id:ranked[0].x.id};
 }
+async function aoMobileTmdbArtwork(item, raw, stillActive = () => true) {
+  const kind = Number(item.type) === 6 ? 'movie' : 'tv';
+  const year = Number(item.year);
+  if (!Number.isInteger(year) || year < 1900) return null;
+  const imdb = /^tt\d{5,12}$/.test(String(raw.imdb_id || '')) ? raw.imdb_id : '';
+  const aired = String(raw.aired_at || raw.material_data?.aired_at || '').slice(0,10);
+  const season = kind === 'tv' ? Number(/\[(?:ТВ|TV)[-\s]*(\d+)\]/i.exec(item.name)?.[1]) || 0 : 0;
+  const load = async id => {
+    if (!Number.isSafeInteger(id) || id <= 0 || !stillActive()) return null;
+    const detail = await tmdb('/' + kind + '/' + id,{append_to_response:'images,external_ids',include_image_language:'ru,en,ja,null'});
+    if (!stillActive() || detail.id !== id || detail.adult || (detail.genres?.length && !detail.genres.some(g => g.id === 16))) return null;
+    const remoteImdb = detail.external_ids?.imdb_id || detail.imdb_id;
+    if (imdb && remoteImdb && remoteImdb !== imdb) return null;
+    const premiere = kind === 'movie' ? detail.release_date : detail.first_air_date;
+    const episodeSeason = kind === 'tv' && detail.seasons?.find(x => season ? x.season_number === season : x.season_number > 0 && x.air_date === aired)?.air_date;
+    const release = episodeSeason || (season <= 1 ? premiere : '');
+    if (Number(String(release || '').slice(0,4)) !== year) return null;
+    if (kind === 'tv' && /^\d{4}-\d{2}-\d{2}$/.test(aired) && release !== aired) return null;
+    return detail;
+  };
+  let tried = null;
+  if (imdb && stillActive()) {
+    try {
+      const found = await tmdb('/find/' + imdb, {external_source:'imdb_id'});
+      const matches = (found[kind + '_results'] || []).filter(x => !x.adult && (!Array.isArray(x.genre_ids) || x.genre_ids.includes(16)));
+      if (matches.length === 1) {
+        const id = Number(matches[0].id), detail = await load(id);
+        if (detail) return detail;
+        tried = id;
+      }
+    } catch {}
+  }
+  const match = await aoMobileTmdbMatch(item,stillActive);
+  return match && match.kind === kind && Number(match.id) !== tried ? load(Number(match.id)) : null;
+}
 async function aoMobileRecommendations(item,excluded=[],stillActive=()=>true){
   const match=await aoMobileTmdbMatch(item,stillActive);if(!match)return [];const {kind,id}=match;
   const detail=await tmdb('/'+kind+'/'+id,{append_to_response:'recommendations'}),list=(detail.recommendations?.results||[]).slice(0,16),results=new Array(list.length);let next=0;
@@ -164,34 +200,79 @@ async function aoMobileRecommendations(item,excluded=[],stillActive=()=>true){
   const used=new Set([String(item.id),...excluded.map(String)]);return results.filter(x=>{if(!x||used.has(String(x.id)))return false;used.add(String(x.id));return true;}).slice(0,10);
 }
 
-function aoMobileFranchiseGroups(franchise) {
-  const current = String(franchise?.current_id || '');
+const AO_MOBILE_FRANCHISE_LABEL = 'Порядок франшизы';
+
+function aoMobileGenreTags(raw) {
+  const clean = values => Array.isArray(values) ? [...new Set(values.filter(x => typeof x === 'string').map(x => x.trim()).filter(Boolean))] : [];
+  const primary = clean(raw?.genres);
+  return primary.length ? primary : clean(raw?.material_data?.anime_genres);
+}
+const aoMobileGenreChips = genres => genres.map(name => `<button type="button" class="gchip" data-ao-detail-genre="${esc(name)}">${esc(name)}</button>`).join('');
+function aoMobileBindGenreChips(root) {
+  $$('[data-ao-detail-genre]',root).forEach(button => button.onclick = () => openAoMobileGenreResults([button.dataset.aoDetailGenre]));
+}
+
+async function aoMobileExactDetails(item) {
+  const year = Number(item.year), type = Number(item.type);
+  const queries = new Map([item.name, item.origin_name || item.info?.name_eng]
+    .filter(value => typeof value === 'string' && aoMobileMatchName(value))
+    .map(value => [aoMobileMatchName(value), value]));
+  if (![6, 7].includes(type) || !Number.isInteger(year) || year < 1900 || !queries.size) return null;
+  const kinds = type === 6 ? ['movie','anime'] : ['tv','anime-serial','ova','ona','special','tv_special'];
+  const imdb = item._tmdb?.external_ids?.imdb_id || item._tmdb?.imdb_id || '';
+  const premiere = String(item.date || '').slice(0,10);
+  const sameTitle = raw => {
+    const md = raw.material_data || {};
+    const franchise = raw.franchise;
+    const current = Array.isArray(franchise?.nodes) ? franchise.nodes.find(node => String(node?.id) === String(franchise.current_id)) : null;
+    return [raw.title, raw.title_orig, md.anime_title, md.title_en, current?.name, ...String(raw.other_title || '').split(/\s+\/\s+/)]
+      .some(name => queries.has(aoMobileMatchName(name)));
+  };
+  const sameRelease = raw => {
+    const kind = String(raw.kind || raw.material_data?.anime_kind || '').toLowerCase();
+    const release = Number(raw.year) || Number(String(raw.aired_at || raw.material_data?.aired_at || '').slice(0, 4));
+    return release === year && kinds.includes(kind);
+  };
+  const lists = await Promise.all([...queries.values()].map(query => aoMobileGet('/api/search?q=' + encodeURIComponent(query), 60000)));
+  const candidates = lists.flatMap(list => list.results || []).filter(raw => aoMobileValidSlug(raw?.anime_url) && sameRelease(raw));
+  const named = new Set(candidates.filter(sameTitle).map(raw => raw.anime_url));
+  const load = async slug => { const raw = await aoMobileDetails(slug); return raw.anime_url === slug && sameRelease(raw) ? raw : null; };
+  if (named.size === 1) {
+    const raw = await load(named.values().next().value);
+    if (raw && sameTitle(raw) && (!imdb || !raw.imdb_id || raw.imdb_id === imdb)) return raw;
+  }
+  if (!/^tt\d{5,12}$/.test(imdb)) return null;
+  // The short catalog name may omit a season subtitle. Compare the actual release IDs before using its data.
+  const slugs = [...new Set(candidates.map(raw => raw.anime_url))];
+  if (slugs.length > 6) return null;
+  const verified = (await Promise.all(slugs.map(load))).filter(raw => {
+    if (!raw || raw.imdb_id !== imdb) return false;
+    const aired = String(raw.aired_at || raw.material_data?.aired_at || '').slice(0,10);
+    return type === 6 || !premiere || !aired || aired === premiere;
+  });
+  return verified.length === 1 ? verified[0] : null;
+}
+
+function aoMobileFranchiseTimeline(franchise) {
   const providerNodes = Array.isArray(franchise?.nodes) ? franchise.nodes : [];
-  const links = Array.isArray(franchise?.links) ? franchise.links : [];
-  const nodes = new Map(providerNodes.filter(x => x?.id != null).map(x => [String(x.id),x]));
-  const byDate = (a,b) => (Number(a.date) || Infinity) - (Number(b.date) || Infinity) || (Number(a.year) || Infinity) - (Number(b.year) || Infinity);
-  const edges = [];
-  for (const link of links.filter(Boolean)) {
-    let from = String(link.source_id), to = String(link.target_id);
-    if (link.relation === 'prequel') [from,to] = [to,from];
-    else if (link.relation !== 'sequel') continue;
-    if (from !== to && nodes.has(from) && nodes.has(to)) edges.push([from,to]);
-  }
-  const connected = nodes.has(current) ? new Set([current]) : new Set();
-  for (let changed = true; changed;) {
-    const before = connected.size;
-    for (const [from,to] of edges) if (connected.has(from) || connected.has(to)) { connected.add(from); connected.add(to); }
-    changed = connected.size > before;
-  }
-  const remaining = [...connected].sort((a,b) => byDate(nodes.get(a),nodes.get(b))), ordered = [];
-  while (remaining.length) {
-    const next = remaining.findIndex(id => !edges.some(([from,to]) => to === id && remaining.includes(from)));
-    if (next < 0) { ordered.length = 0; break; }
-    ordered.push(nodes.get(remaining.splice(next,1)[0]));
-  }
-  if (ordered.length < 2) ordered.length = 0;
-  const known = new Set(ordered.map(x => String(x.id)));
-  return {ordered,other:[...nodes.values()].filter(x => String(x.id) !== current && !known.has(String(x.id))).sort(byDate)};
+  const nodes = new Map(providerNodes.filter(x => x?.id != null && x.name).map(x => [String(x.id), x]));
+  return [...nodes.values()].sort((a, b) => (Number(a.year) || Infinity) - (Number(b.year) || Infinity)
+    || (Number(a.date) || Infinity) - (Number(b.date) || Infinity));
+}
+
+const aoMobileFranchiseSlug = node => node.anime_link && aoMobileValidSlug(node.slug) ? node.slug : '';
+
+function aoMobileFranchiseHTML(franchise, nodes = aoMobileFranchiseTimeline(franchise)) {
+  if (nodes.length < 2) return '';
+  const cards = nodes.map((node, i) => {
+    const slug = aoMobileFranchiseSlug(node);
+    const current = String(node.id) === String(franchise.current_id);
+    const item = {id:'ao:'+slug,name:node.name,poster:aoMobileImage(node.poster_url || node.image_url || ''),year:Number(node.year) || 0,type:/^(movie|music)$/i.test(node.kind_key || node.kind || '') ? 6 : 7};
+    const meta = [item.year, node.kind].filter(Boolean).join(' · ');
+    const title = slug ? card(item,{aoSlug:slug,typeLabel:node.kind}) : `<div class="card"><div class="pos">${poster(item)}</div><b>${esc(item.name)}</b><span class="m">${esc(meta)}</span><span class="m">Нет в AnimeOn</span></div>`;
+    return `<div data-ao-franchise-node ${current ? 'aria-current="true"' : ''}><small>${i+1}${current ? ' · Вы здесь' : ''}</small>${title}</div>`;
+  });
+  return `<h3 class="ph3 mobile-continuity-heading">По дате выхода <span class="mobile-continuity-label">${nodes.length} ${plural(nodes.length,'тайтл','тайтла','тайтлов')} · AnimeOn</span></h3><div class="row mobile-film-order ao-franchise-row">${cards.join('')}</div>`;
 }
 async function openAoMobileDetails(slug, opts = {}, existingPg = null) {
   const pg = existingPg || pushPage();
@@ -206,20 +287,14 @@ async function openAoMobileDetails(slug, opts = {}, existingPg = null) {
     // Как на ПК: у подробной карточки приоритет у anime_poster, у каталога — poster.
     item.poster = aoMobileImage(raw.anime_poster || raw.poster || md.anime_poster || '') || item.poster;
     const description = raw.description || md.anime_description || md.description || 'Описание пока недоступно.';
-    const genres = Array.isArray(raw.genres) ? raw.genres : Array.isArray(md.anime_genres) ? md.anime_genres : [];
+    const genres = aoMobileGenreTags(raw);
     const hosted=raw.self_hosted||{}, voices=hosted.translations||{};
     const rating=Number(raw.animeon_rating?.average),ratingCount=Number(raw.animeon_rating?.count)||0,shiki=Number(md.shikimori_rating),studios=(Array.isArray(md.anime_studios)?md.anime_studios:[]).filter(x=>typeof x==='string'&&x.trim()).slice(0,2),duration=Number(md.duration)||0,trailer=/^[\w-]{11}$/.test(String(raw.trailer_id||''))?String(raw.trailer_id):'';
 
     const episodes=[...new Set((Array.isArray(hosted.episodes)?hosted.episodes:[]).map(Number).filter(n=>Number.isInteger(n)&&n>0))].sort((a,b)=>a-b);
-    const groups = aoMobileFranchiseGroups(raw.franchise);
-    const relatedItem = x => ({id:'ao:'+x.slug,name:x.name || '',poster:aoMobileImage(x.poster_url || x.image_url || ''),year:Number(x.year) || 0,type:/^(movie|music)$/i.test(x.kind_key || x.kind || '') ? 6 : 7});
-    const available = x => x.anime_link && x.slug;
-    const franchise = [...groups.ordered,...groups.other].filter(available).map(relatedItem);
-    const franchiseCards = (nodes,numbered = false) => nodes.map((x,i) => {
-      const linked = available(x), it = relatedItem(x), current = String(x.id) === String(raw.franchise?.current_id);
-      return `<div><small>${[numbered ? String(i+1) : '',current ? 'Вы здесь' : ''].filter(Boolean).join(' · ')}</small>${linked ? aoMobileCard(it) : `<div class="card"><div class="pos">${poster(it)}</div><b>${esc(it.name)}</b><span class="m">Недоступно в AnimeOn</span></div>`}</div>`;
-    }).join('');
-    const parts = (groups.ordered.length ? `<h2>Порядок просмотра</h2><div class="row mobile-film-order ao-franchise-row">${franchiseCards(groups.ordered,true)}</div>` : '') + (groups.other.length ? `<h2>Другие части</h2><div class="row mobile-film-order ao-franchise-row">${franchiseCards(groups.other)}</div>` : '');
+    const franchise = aoMobileFranchiseTimeline(raw.franchise);
+    const parts = aoMobileFranchiseHTML(raw.franchise,franchise);
+    const partIds = franchise.map(aoMobileFranchiseSlug).filter(Boolean).map(slug => 'ao:' + slug);
     const history=S.history.find(h=>String(h.id)===String(item.id)), last=Number(history?.episode), first=episodes.includes(last)?last:episodes[0];
     item._ao={animeId:String(raw.id||''),translations:voices};
     const seasons=[{season:'1',episodes}];
@@ -227,34 +302,33 @@ async function openAoMobileDetails(slug, opts = {}, existingPg = null) {
     const covers = [raw.backdrop_url,raw.backdrop,raw.background,md.backdrop_url,md.backdrop,...Object.values(stills).filter(Array.isArray).flat().slice(0,2)].filter(x => typeof x === 'string' && x).map(aoMobileImage);
     let allEpisodes=false;const episodeCard=n=>{const images=Array.isArray(stills[String(n)])?stills[String(n)]:[],image=images.map(aoMobileImage).find(Boolean)||'';return `<button class="ao-episode" data-ao-episode="${n}"><span class="ao-episode-art">${image?`<img src="${esc(image)}" loading="lazy" alt="" onerror="this.remove()">`:''}<span class="ao-episode-play">▶</span></span><span class="ao-episode-copy"><b>Серия ${n}</b><small>Озвучек: ${(voices[String(n)]||[]).length}</small></span></button>`;};
     const showRating=rating>0&&rating<=10, showShiki=shiki>0&&shiki<=10;
-    const tabs=[['about','Об аниме'],...(episodes.length?[['eps','Серии']]:[]),...(parts?[['franchise','Части']]:[]),...(trailer?[['trailer','Трейлер']]:[]),...(/^\d{1,9}$/.test(String(raw.shikimori_id||''))?[['characters','Персонажи']]:[]),['more','Похожее']];
+    const tabs=[['about','Об аниме'],...(episodes.length?[['eps','Серии']]:[]),...(parts?[['franchise',AO_MOBILE_FRANCHISE_LABEL]]:[]),...(trailer?[['trailer','Трейлер']]:[]),...(/^\d{1,9}$/.test(String(raw.shikimori_id||''))?[['characters','Персонажи']]:[]),['more','Похожее']];
     const rates = (item.kp_rating>0&&item.kp_rating<=10?rateChip('kp',rateCls(item.kp_rating),item.kp_rating.toFixed(1),'Кинопоиск'):'') +
       (item.imdb_rating>0&&item.imdb_rating<=10?rateChip('imdb',rateCls(item.imdb_rating),item.imdb_rating.toFixed(1),'IMDb'):'') +
       (showShiki?rateChip('shikimori',rateCls(shiki),shiki.toFixed(1),'Shikimori'):'') +
       (showRating?`<span class="rate ${rateCls(rating)}" title="AnimeOn${ratingCount?' · '+esc(ratingCount.toLocaleString('ru-RU'))+' оценок':''}"><small>AnimeOn</small><b>${rating.toFixed(1)}</b></span>`:'');
-    const title = mobileDetailHeader(item,{type:TYPES[item.type] || 'Аниме',original:item.origin_name,meta:[item.year,duration ? `${duration} мин` : '',episodes.length ? `${episodes.length} сер.` : ''],rates,genres:genres.filter(x => typeof x === 'string').map(g => `<span class="gchip">${esc(g)}</span>`).join('')});
+    const title = mobileDetailHeader(item,{type:TYPES[item.type] || 'Аниме',original:item.origin_name,meta:[item.year,duration ? `${duration} мин` : '',episodes.length ? `${episodes.length} сер.` : ''],rates,genres:aoMobileGenreChips(genres)});
     const actions = `<div class="da ao-mobile-play">${episodes.length?`<button class="btn primary" data-ao-play="${first}">${mobileDetailActionLabel(history?'Продолжить':'Смотреть','Серия '+first)}</button>`:''}<button class="ib ao-favorite ${isFav(item.id)?'on':''}" data-ao-favorite aria-label="${isFav(item.id)?'Убрать из избранного':'Добавить в избранное'}" aria-pressed="${isFav(item.id)}">${ico('heart')}</button></div>`;
     pg.innerHTML = `${backBtn()}<div class="ao-mobile-detail ao-detail-unified">${title}${actions}${mobileDetailProviderBar(true)}<div class="dtabs ao-detail-tabs" role="tablist">${tabs.map(([id,label])=>`<button class="chip" role="tab" data-ao-tab="${id}">${label}</button>`).join('')}</div><div class="dpanel ao-detail-panels"><section data-ao-panel="about"><p class="desc ao-mobile-description ${description.length>220?'cl':''}" data-ao-description>${esc(description)}</p>${description.length>220?'<button class="more" data-ao-description-toggle aria-expanded="false">Читать полностью</button>':''}${studios.length?`<div class="facts"><b>Студия</b><span>${esc(studios.join(', '))}</span></div>`:''}</section><section data-ao-panel="eps" hidden>${episodes.length?`<div class="ao-episodes-title">Серии · ${episodes.length}</div><div class="ao-episode-grid">${episodes.slice(0,12).map(episodeCard).join('')}</div>${episodes.length>12?`<button class="ao-episodes-more" data-ao-expand aria-expanded="false">Все серии · ${episodes.length} <span>↓</span></button>`:''}`:'<div class="ao-mobile-notice">Серии AnimeOn пока недоступны.</div>'}</section><section data-ao-panel="trailer" hidden>${trailer?'<button class="ao-trailer-button" data-ao-trailer>▶ Трейлер · YouTube ↗</button>':''}</section><section data-ao-panel="characters" hidden><button class="ao-character-open" data-ao-characters>Персонажи <span>›</span></button></section><section data-ao-panel="franchise" hidden>${parts}</section><section data-ao-panel="more" hidden><section class="ao-recs" hidden></section><p class="ao-more-empty" >Подбираем похожее…</p></section></div></div>`;
     const selectAoTab=id=>{$$('[data-ao-tab]',pg).forEach(b=>{const on=b.dataset.aoTab===id;b.classList.toggle('on',on);b.setAttribute('aria-selected',String(on));});$$('[data-ao-panel]',pg).forEach(p=>p.hidden=p.dataset.aoPanel!==id);};
+    aoMobileBindGenreChips(pg);
     mobileDetailSetCover(pg,covers);
     selectAoTab(history&&episodes.length?'eps':'about');
     if(!episodes.length)$('[data-ao-panel="about"]',pg).insertAdjacentHTML('afterbegin','<div class="ao-mobile-notice">Серии AnimeOn пока недоступны.</div>');
     (async () => {
-      const match = await aoMobileTmdbMatch(item,() => alivePg(pg));
-      if (!match || !alivePg(pg)) return;
-      const detail = await tmdb('/' + match.kind + '/' + match.id,{append_to_response:'images',include_image_language:'ru,en,null'});
-      if (!alivePg(pg) || Number(detail.id) !== Number(match.id)) return;
+      const detail = await aoMobileTmdbArtwork(item,raw,() => alivePg(pg));
+      if (!detail || !alivePg(pg)) return;
       const rest = (detail.images?.backdrops || []).slice().sort((a,b) => (b.vote_average || 0) - (a.vote_average || 0)).slice(0,2);
       const backgrounds = [detail.backdrop_path,...rest.map(x => x.file_path)].map(mobileDetailTmdbCover);
       mobileDetailSetCover(pg,[...backgrounds,...covers]);
       const logos = detail.images?.logos || [], logo = logos.find(x => x.iso_639_1 === 'ru') || logos.find(x => x.iso_639_1 === 'en') || logos[0];
       if (!logo?.file_path) return;
       const img = new Image(); img.className = 'logo-img'; img.alt = item.name;
-      img.onload = () => { if (alivePg(pg)) mobileDetailSetLogo(pg,img,logo.iso_639_1); };
+      img.onload = () => { if (alivePg(pg)) mobileDetailSetLogo(pg,img,logo.iso_639_1,true); };
       img.src = TMI(logo.file_path,'w500');
     })().catch(() => {});
     pg.querySelector('.ao-detail-tabs').addEventListener('click',e=>{const b=e.target.closest('[data-ao-tab]');if(!b)return;if(b.dataset.aoTab==='characters'){openAoMobileCharacters(String(raw.shikimori_id),item.name);return;}selectAoTab(b.dataset.aoTab);});
-    aoMobileRecommendations(item,franchise.map(x=>x.id),()=>alivePg(pg)).then(items=>{if(!alivePg(pg))return;const empty=$('.ao-more-empty',pg);if(!items.length){if(empty)empty.textContent='Похожих аниме пока нет.';return;}if(empty)empty.hidden=true;const host=$('.ao-recs',pg);if(!host)return;host.hidden=false;host.innerHTML=`<h2>Похожее · TMDB</h2><div class="row ao-recommendations-row">${items.map(aoMobileCard).join('')}</div>`;}).catch(()=>{});
+    aoMobileRecommendations(item,partIds,()=>alivePg(pg)).then(items=>{if(!alivePg(pg))return;const empty=$('.ao-more-empty',pg);if(!items.length){if(empty)empty.textContent='Похожих аниме пока нет.';return;}if(empty)empty.hidden=true;const host=$('.ao-recs',pg);if(!host)return;host.hidden=false;host.innerHTML=`<h2>Похожее · TMDB</h2><div class="row ao-recommendations-row">${items.map(aoMobileCard).join('')}</div>`;}).catch(()=>{});
     pg._refreshAo=()=>{const h=S.history.find(x=>String(x.id)===String(item.id)),n=Number(h?.episode),current=episodes.includes(n)?n:episodes[0],play=$('[data-ao-play]',pg);if(play&&current){play.dataset.aoPlay=String(current);play.innerHTML=mobileDetailActionLabel(h?'Продолжить':'Смотреть','Серия '+current);}$$('[data-ao-episode]',pg).forEach(b=>{const ep=b.dataset.aoEpisode,sourceId=String(h?.episode)===ep?(h?.source==='vk'?h.vkId:h?.source==='rutube'?h.rutubeId:''):'',sourceProgress=sourceId?resumeInfo(mobileSourceProgressKey(h.source,sourceId,item.id,'1',ep)):null,pct=String(h?.episode)===ep&&(h?.source==='vk'||h?.source==='rutube')?(sourceProgress?Math.min(100,Math.round(sourceProgress.t/sourceProgress.d*100)):0):mobileEpisodeProgressPct(item.id,'1',ep),done=isDone(item.id,'1',ep);b.classList.toggle('ao-watched',done);let progress=b.querySelector('.ao-episode-progress');if(pct){if(!progress){progress=document.createElement('span');progress.className='ao-episode-progress';b.querySelector('.ao-episode-art').appendChild(progress);}progress.style.width=pct+'%';}else progress?.remove();});};
     pg._refreshAo();
     $$('.ao-source-bar [data-ao-source]',pg).forEach(b=>b.onclick=()=>{const current=Number($('[data-ao-play]',pg)?.dataset.aoPlay)||episodes[0]||null;openMobileSource(b.dataset.aoSource,item,current?'1':null,current,seasons);});

@@ -89,10 +89,20 @@ function mobileLumaCoverUrls(d,T) {
   const landscape = T?.record || d._tmdb ? [T?.backdrop,d._tmdb?.backdrop_path,...(T?.shots || []).slice(0,2)].map(mobileDetailTmdbCover) : [];
   return [...landscape,d.backdrop_url,d.backdrop,d.background,d.info?.backdrop_url,d.info?.backdrop,d.info?.background].map(mobileDetailCoverUrl).filter(Boolean);
 }
-function mobileDetailSetLogo(pg,img,language) {
+function mobileDetailSetLogo(pg,img,language,retainTitle = false) {
   const heading = $('#dTitle',pg);
-  if (!heading || (language !== 'ru' && /[а-яё]/i.test(heading.textContent) && heading.nextElementSibling?.classList.contains('orig'))) return;
-  heading.replaceChildren(img.cloneNode());
+  if (!heading) return;
+  const logo = img.cloneNode();
+  if (retainTitle) {
+    logo.alt = '';
+    logo.classList.add('mobile-anime-title-logo');
+    const existing = $('.mobile-anime-title-logo',heading.parentElement);
+    if (existing) existing.replaceWith(logo);
+    else heading.before(logo);
+    return;
+  }
+  if (language !== 'ru' && /[а-яё]/i.test(heading.textContent) && heading.nextElementSibling?.classList.contains('orig')) return;
+  heading.replaceChildren(logo);
   heading.classList.add('has-logo');
 }
 function mobileDetailActionLabel(title,hint = '') {
@@ -145,16 +155,25 @@ async function openDetails(id, opts = {}, existingPg = null) {
   const pre = await Promise.race([detailsPrefetch(d).catch(() => null), wait(4500)]);
   if (!alivePg(pg)) return;
   const inf = d.info || {}, seasons = seasonsOf(d), serial = seasons.length > 0;
+  const anime = [6,7].includes(Number(d.type));
   if (!inf.description && pre?.T?.overview) inf.description = pre.T.overview;
   const people = d.people || {};
-  const X = { d, inf, seasons, serial, cur: null, tab: '', T: null, trailers: null, shots: [], recsP: null, pg };
+  const X = { d, inf, seasons, serial, anime, animeGenres:[], cur: null, tab: '', T: null, trailers: null, shots: [], recsP: null, pg };
+  if (anime) X.getAnime = () => (X.animeDetails ||= aoMobileExactDetails(d).then(raw => {
+    X.animeGenres = aoMobileGenreTags(raw);
+    if (alivePg(pg) && X.animeGenres.length && !$('.mobile-detail-header .genres',pg)) {
+      $('.mobile-detail-header',pg)?.insertAdjacentHTML('beforeend',`<div class="genres" aria-label="Жанры">${aoMobileGenreChips(X.animeGenres)}</div>`);
+      aoMobileBindGenreChips(pg);
+    }
+    return raw;
+  }).catch(error => { X.animeDetails = null; throw error; }));
   const lastEp = () => { const h = S.history.find((x) => String(x.id) === String(d.id)); return h && h.season ? h : null; };
   X.cur = seasons.find(s => String(s.season) === String(lastEp()?.season))?.season || seasons[0]?.season;
   pg._x = X;
   if (pre && pre.T) { X.T = pre.T; X.shots = pre.T.shots || []; X.logoImg = pre.logo; X.rates = pre.rates; X.pre = true; }
   const tabs = [['about', d.type === 4 ? 'О шоу' : d.kind === 'tv' || serial ? 'О сериале' : 'О фильме']];
   if (serial) tabs.push(['eps', 'Серии']);
-  const franchiseLabel = mobileContinuityLabel(d._tmdb);
+  const franchiseLabel = mobileContinuityLabel(d._tmdb, d.type);
   if (franchiseLabel) tabs.push(['filmSeries',franchiseLabel]);
   tabs.push(['trailers', 'Трейлеры']);
   if ((people.actors || []).length || (people.directors || []).length) tabs.push(['cast', 'Актёры']);
@@ -173,7 +192,7 @@ async function openDetails(id, opts = {}, existingPg = null) {
     const cover = $('.mobile-detail-cover',pg);
     pg.querySelector('.dh')?.remove(); pg.querySelector('.da')?.remove(); pg.querySelector('.mobile-source-bar')?.remove();
     const rates = (kp ? rateChip('kp',rateCls(kp),kp.toFixed(1),'Кинопоиск') : '') + (im ? rateChip('imdb',rateCls(im),im.toFixed(1),'IMDb') : '') + (X.rates || '');
-    const genres = (inf.genre || []).map(g => `<button class="gchip" data-genre="${esc(g)}">${esc(g)}</button>`).join('');
+    const genres = anime ? aoMobileGenreChips(X.animeGenres) : (inf.genre || []).map(g => `<button class="gchip" data-genre="${esc(g)}">${esc(g)}</button>`).join('');
     const title = mobileDetailHeader(d,{type:[TYPES[d.type],inf.age ? inf.age + '+' : ''].filter(Boolean).join(' · '),original:d.origin_name || inf.name_eng,meta:[d.year,inf.time,serial ? `${seasons.length} сез.` : '',...(inf.country || []).slice(0,2),d.quality],rates,genres});
     pg.insertAdjacentHTML('afterbegin',title + `<div class="da"><button class="btn primary" id="dplay">${mobileDetailActionLabel(label,hint)}</button>${rsm ? `<button class="ib" id="dstart" aria-label="С начала">${ico('restart')}</button>` : ''}<button class="ib ${isFav(d.id) ? 'on' : ''}" id="dfav" aria-label="${isFav(d.id) ? 'Убрать из избранного' : 'Добавить в избранное'}" aria-pressed="${isFav(d.id)}">${ico('heart')}</button></div>` + mobileDetailProviderBar());
     if (cover) $('.mobile-detail-cover',pg).replaceWith(cover);
@@ -183,7 +202,8 @@ async function openDetails(id, opts = {}, existingPg = null) {
     $('#dfav', pg).onclick = () => { const button = $('#dfav', pg), on = toggleFav(d); button.classList.toggle('on', on); button.setAttribute('aria-pressed', String(on)); button.setAttribute('aria-label', on ? 'Убрать из избранного' : 'Добавить в избранное'); };
     $$('.mobile-source-bar [data-mobile-source]',pg).forEach(b => b.onclick = () => openMobileSource(b.dataset.mobileSource,d,sn,ep,seasons));
     $$('[data-genre]',pg).forEach(b => b.onclick = () => { const cat = SEC_CAT[d.type] ?? 0; mobileSetCatalog(cat,cat === 2 && d._tmdb ? 'tmdb' : catState.source); catState.genre = b.dataset.genre; catState.sort = 0; while (PG.length) popPage(); switchTab('cat',true); });
-    if (X.logoImg) mobileDetailSetLogo(pg,X.logoImg,d._tmdb?.images?.logos?.find(l => l.file_path === X.T?.logo)?.iso_639_1);
+    if (anime) aoMobileBindGenreChips(pg);
+    if (X.logoImg) mobileDetailSetLogo(pg,X.logoImg,d._tmdb?.images?.logos?.find(l => l.file_path === X.T?.logo)?.iso_639_1,anime && Boolean(X.T?.record));
   };
   pg.innerHTML = backBtn() + '<div class="dtabs" id="dTabs"></div><div id="dPanel" class="dpanel"></div>';
   X.paintHead();
@@ -191,6 +211,7 @@ async function openDetails(id, opts = {}, existingPg = null) {
   $('#dTabs', pg).onclick = (e) => { const b = e.target.closest('[data-dtab]'); if (b) selectTab(X, b.dataset.dtab); };
   selectTab(X, serial && lastEp() ? 'eps' : 'about');
   detailsEnhance(X);
+  X.getAnime?.().catch(() => {});
   if (d._tmdb) mobileExactLumaSource(d).then(source => {
     if (!source || !alivePg(pg)) return;
     d.iframe_uri = source.iframe_uri;
@@ -210,7 +231,8 @@ function selectTab(X, k) {
   (PANELS[k] || PANELS.about)(p, X);
 }
 const dFact = (k, v) => (v ? `<b>${esc(k)}</b><span>${esc(v)}</span>` : '');
-function mobileContinuityLabel(record) {
+function mobileContinuityLabel(record, type) {
+  if ([6,7].includes(Number(type))) return AO_MOBILE_FRANCHISE_LABEL;
   if (record?.seasons?.some(s => s.season_number > 0 && s.episode_count > 0)) return 'Сезоны и части';
   return record?.belongs_to_collection?.id || record?.external_ids?.wikidata_id ? 'Другие части' : '';
 }
@@ -255,7 +277,24 @@ const PANELS = {
     $$('.person',p).forEach(b => b.onclick = () => openPerson(b.dataset.tmdbPerson ? {tmdb:b.dataset.tmdbPerson} : {lift:b.dataset.pid}));
   },
   async filmSeries(p,X) {
-    const {d,pg} = X, detail = X.T?.record || (d._tmdb && {...d._tmdb,media_type:d.kind});
+    const {d,pg} = X;
+    if (X.anime) {
+      p.innerHTML = '<div data-anime-continuity><div class="spin"></div></div>';
+      const host = $('[data-anime-continuity]',p);
+      const active = () => alivePg(pg) && X.tab === 'filmSeries' && host.isConnected;
+      try {
+        const raw = await X.getAnime();
+        if (!active()) return;
+        host.innerHTML = aoMobileFranchiseHTML(raw?.franchise) || '<div class="empty"><h3>Связанных частей в AnimeOn пока нет</h3></div>';
+        host.onclick = e => { const card = e.target.closest('[data-ao-slug]'); if (card) openAoMobileDetails(card.dataset.aoSlug); };
+      } catch {
+        if (!active()) return;
+        host.innerHTML = '<div class="empty"><h3>Не удалось загрузить порядок франшизы</h3><button class="btn" data-anime-continuity-retry>Повторить</button></div>';
+        $('[data-anime-continuity-retry]',host).onclick = () => PANELS.filmSeries(p,X);
+      }
+      return;
+    }
+    const detail = X.T?.record || (d._tmdb && {...d._tmdb,media_type:d.kind});
     if (!detail) return;
     const seasons = (detail.seasons || []).filter(s => s.season_number > 0 && s.episode_count > 0).sort((a,b) => a.season_number-b.season_number);
     p.innerHTML = (seasons.length ? `<h3 class="ph3">Сезоны</h3><div class="chips">${seasons.map(s => `<button class="chip" data-series-season="${esc(s.season_number)}" ${X.seasons.some(x => Number(x.season) === s.season_number) ? '' : 'disabled'}>Сезон ${esc(s.season_number)} · ${esc(s.episode_count)} сер.</button>`).join('')}</div>` : '') + '<div data-film-continuity><div class="spin"></div></div>';
@@ -315,10 +354,10 @@ async function detailsEnhance(X) {
   X.T = T; X.shots = T.shots || [];
   if (!X.inf.description && T.overview) { X.inf.description = T.overview; if (X.tab === 'about') { X.tab = ''; selectTab(X, 'about'); } }
   if (!had) mobileDetailSetCover(pg,mobileLumaCoverUrls(d,T));
-  if (!had && T.logo) { const img = new Image(); img.className = 'logo-img'; img.alt = d.name; img.onload = () => { X.logoImg = img; if (alivePg(pg)) mobileDetailSetLogo(pg,img,d._tmdb?.images?.logos?.find(l => l.file_path === T.logo)?.iso_639_1); }; img.src = TMI(T.logo, 'w500'); }
+  if (!had && T.logo) { const img = new Image(); img.className = 'logo-img'; img.alt = d.name; img.onload = () => { X.logoImg = img; if (alivePg(pg)) mobileDetailSetLogo(pg,img,d._tmdb?.images?.logos?.find(l => l.file_path === T.logo)?.iso_639_1,X.anime && Boolean(T.record)); }; img.src = TMI(T.logo, 'w500'); }
   if (X.shots.length > 1 && !$('[data-dtab=shots]', pg)) { $('[data-dtab=more]', pg)?.insertAdjacentHTML('beforebegin', '<button class="chip" data-dtab="shots" aria-pressed="false">Кадры</button>'); X.tabs.splice(X.tabs.length - 1, 0, ['shots', 'Кадры']); }
   X.recsP = Promise.resolve((T.recs || []).filter(x => x.poster_path).map(x => tmdbCard(x,T.kind)).filter(x => x && x.tmdbId !== T.tmdb));
-  const franchise = mobileContinuityLabel(T.record);
+  const franchise = mobileContinuityLabel(T.record,d.type);
   if (franchise && !$('[data-dtab=filmSeries]',pg)) $('[data-dtab=more]',pg)?.insertAdjacentHTML('beforebegin',`<button class="chip" data-dtab="filmSeries" aria-pressed="false">${franchise}</button>`);
   const add = (html) => { X.rates = (X.rates || '') + html; if (alivePg(pg)) $('#dRates', pg)?.insertAdjacentHTML('beforeend', html); };
   if (!had && T.vote) add(rateChip('tmdb', rateCls(T.vote), T.vote.toFixed(1), 'TMDB'));

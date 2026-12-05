@@ -54,13 +54,92 @@ test('a synced desktop movie opens with one canonical identity and keeps progres
   assert.deepEqual(calls,['/movie/6']);
 });
 
-test('AnimeOn order includes confirmed direction and keeps an alternate adaptation outside the order', () => {
-  const source = read('animeon.js'), start = source.indexOf('function aoMobileFranchiseGroups'), end = source.indexOf('async function openAoMobileDetails',start);
-  const ctx = createContext({record:{current_id:2,nodes:[{id:3,year:2020},{id:2,year:2016},{id:1,year:2011},{id:9,year:2012}],links:[
-    {source_id:2,target_id:1,relation:'prequel'},{source_id:2,target_id:3,relation:'sequel'},{source_id:2,target_id:9,relation:'alternative'}
-  ]}});
-  runInContext(source.slice(start,end),ctx);
-  const groups = runInContext('aoMobileFranchiseGroups(record)',ctx);
-  assert.deepEqual(Array.from(groups.ordered,x => x.id),[1,2,3]);
-  assert.deepEqual(Array.from(groups.other,x => x.id),[9]);
+function animeFixture(record) {
+  const ctx = createContext({record, URL, esc: String, plural: (n,one,few,many) => n === 1 ? one : many,
+    card: (item,opts) => `<button data-ao-slug="${opts.aoSlug}">${item.name} · ${item.year || ''} · ${opts.typeLabel}</button>`, poster: () => ''});
+  runInContext(read('animeon.js'),ctx);
+  return ctx;
+}
+
+test('AnimeOn chronology numbers all parts by date and marks the open title without dropping specials or unavailable parts', () => {
+  const ctx = animeFixture({current_id:2,nodes:[
+    {id:3,name:'Сиквел',year:2020},{id:2,name:'Наруто: Ураганные хроники',year:2007,date:110,slug:'naruto-1735',anime_link:'ao-id',kind:'ТВ Сериал'},
+    {id:1,name:'Наруто',year:2002,date:102,slug:'naruto-20',anime_link:'ao-original',kind:'ТВ Сериал'},
+    {id:9,name:'Спецвыпуск',year:2007,date:109,kind:'Спецвыпуск'},
+    {id:10,name:'Неизвестный год',date:100}
+  ]});
+  const timeline = runInContext('aoMobileFranchiseTimeline(record)',ctx);
+  assert.deepEqual(Array.from(timeline,x => x.id),[1,9,2,3,10]);
+  const html = runInContext('aoMobileFranchiseHTML(record)',ctx);
+  assert.match(html,/5 тайтлов · AnimeOn/);
+  assert.match(html,/aria-current="true"><small>3 · Вы здесь<\/small><button data-ao-slug="naruto-1735"/);
+  assert.match(html,/2007 · Спецвыпуск<\/span><span class="m">Нет в AnimeOn/);
+});
+
+test('a TMDB anime attaches only one AnimeOn franchise with matching release type, year and title or alias', async () => {
+  const record = {current_id:1735,nodes:[{id:1735,name:'Наруто: Ураганные хроники'}]};
+  const ctx = animeFixture(record);
+  const title = 'Наруто: Ураганные хроники', slug = 'naruto-uragannye-hroniki-1735';
+  ctx.tmAnime = {name:title,origin_name:'ナルト 疾風伝',year:2007,type:7};
+  const exact = {anime_url:slug,title,year:2007,kind:'tv'};
+  const similar = [{...exact,year:2002,anime_url:'original'},{...exact,kind:'movie',anime_url:'movie'}];
+  const calls = [];
+  ctx.request = async path => {
+    calls.push(path);
+    if (path.startsWith('/api/search?')) return {results:[exact,...similar]};
+    assert.equal(path, '/api/anime/' + slug);
+    return {...exact,title:'Наруто [ТВ-2]',other_title:title,kind:'anime-serial',franchise:record,genres:['Экшен','Сёнен','Боевые искусства']};
+  };
+  runInContext('aoMobileGet = request',ctx);
+  ctx.detail = await runInContext('aoMobileExactDetails(tmAnime)',ctx);
+  assert.equal(ctx.detail.franchise,record);
+  assert.deepEqual(Array.from(runInContext('aoMobileGenreTags(detail)',ctx)),['Экшен','Сёнен','Боевые искусства']);
+  assert.equal(calls.filter(path => path.startsWith('/api/anime/')).length,1);
+  similar.push({...exact,anime_url:'another-exact-title'});
+  assert.equal(await runInContext('aoMobileExactDetails(tmAnime)',ctx),null);
+  assert.equal(calls.filter(path => path.startsWith('/api/anime/')).length,1);
+});
+
+test('AnimeOn artwork verifies the requested season and rejects a different release or IMDb identity', async () => {
+  const ctx = animeFixture(null);
+  ctx.item = {name:'Клинок королевы [ТВ-1]',year:2009,type:7};
+  ctx.raw = {imdb_id:'tt1407599',material_data:{aired_at:'2009-04-02'}};
+  const detail = {id:45502,first_air_date:'2009-04-02',genres:[{id:16}],external_ids:{imdb_id:'tt1407599'},seasons:[
+    {season_number:1,air_date:'2009-04-02'},{season_number:2,air_date:'2009-09-24'}
+  ],images:{logos:[{iso_639_1:'en',file_path:'/queens-blade.png'}]}};
+  const calls = [];
+  ctx.tmdb = async (path,params) => {
+    calls.push(path);
+    if (path === '/find/tt1407599') return {tv_results:[{id:45502,genre_ids:[16]}]};
+    assert.equal(path,'/tv/45502');
+    assert.equal(params.include_image_language,'ru,en,ja,null');
+    return detail;
+  };
+  runInContext('aoMobileTmdbMatch = async () => ({kind:"tv",id:45502})',ctx);
+  assert.equal(await runInContext('aoMobileTmdbArtwork(item,raw)',ctx),detail);
+  assert.deepEqual(calls,['/find/tt1407599','/tv/45502']);
+  ctx.item.name = 'Клинок королевы [ТВ-2]';
+  assert.equal(await runInContext('aoMobileTmdbArtwork(item,raw)',ctx),null);
+  ctx.raw.material_data.aired_at = '2009-09-24';
+  assert.equal(await runInContext('aoMobileTmdbArtwork(item,raw)',ctx),detail);
+  detail.external_ids.imdb_id = 'tt0000001';
+  assert.equal(await runInContext('aoMobileTmdbArtwork(item,raw)',ctx),null);
+});
+
+test('a TMDB series name can recover the exact AnimeOn installment from subtitle-only search results', async () => {
+  const ctx = animeFixture(null);
+  ctx.item = {name:'Клинок королевы',origin_name:'クイーンズブレイド',year:2009,type:7,date:'2009-04-02',_tmdb:{external_ids:{imdb_id:'tt1407599'}}};
+  const candidates = [
+    {anime_url:'first',title:'Клинок королевы: Странствующая воительница',kind:'tv',year:2009},
+    {anime_url:'second',title:'Клинок королевы 2: Наследница престола',kind:'tv',year:2009}
+  ];
+  const records = {
+    first:{...candidates[0],title:'Клинок королевы [ТВ-1]',imdb_id:'tt1407599',material_data:{aired_at:'2009-04-02'}},
+    second:{...candidates[1],title:'Клинок королевы [ТВ-2]',imdb_id:'tt1515985',material_data:{aired_at:'2009-09-24'}}
+  };
+  ctx.request = async path => path.startsWith('/api/search?') ? {results:candidates} : records[path.split('/').at(-1)];
+  runInContext('aoMobileGet = request',ctx);
+  assert.equal(await runInContext('aoMobileExactDetails(item)',ctx),records.first);
+  ctx.item.date = '2009-09-24';
+  assert.equal(await runInContext('aoMobileExactDetails(item)',ctx),null);
 });

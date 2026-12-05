@@ -146,7 +146,7 @@ const ratingOf = (it) => { const r = Number(it.kp_rating ?? it.kp) || Number(it.
 const poster = (it, cls = '') => it.poster ? `<img class="${cls}" loading="lazy" decoding="async" src="${esc(it.poster)}" alt="" onerror="this.remove()">` : '';
 function card(it, options = {}) {
   const r = ratingOf(it);
-  const name = it.name || 'Без названия', type = TYPES[it.type] || '';
+  const name = it.name || 'Без названия', type = options.typeLabel || TYPES[it.type] || '';
   const target = options.aoSlug ? `class="card ao-card" data-ao-slug="${esc(options.aoSlug)}"` : `class="card" data-id="${esc(it.id)}"`;
   return `<button ${target} aria-label="${esc([name,it.year,type,r && 'оценка '+r].filter(Boolean).join(', '))}"><span class="pos" aria-hidden="true"><i>${ico('film')}</i>${poster(it)}${it.quality ? `<span class="tile-quality">${esc(it.quality)}</span>` : ''}</span><b>${esc(name)}</b><span class="m" aria-hidden="true">${it.year ? `<span>${esc(it.year)}</span>` : ''}${type ? `<span class="tile-type">${esc(type)}</span>` : ''}${r ? `<span class="tile-rating">${r}</span>` : ''}</span></button>`;
 }
