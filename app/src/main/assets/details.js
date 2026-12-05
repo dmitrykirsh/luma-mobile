@@ -50,6 +50,26 @@ function mobileDetailCoverUrl(url) {
   if (typeof url !== 'string' || !/^(?:https:)?\/\//i.test(url)) return '';
   try { return new URL(url.startsWith('//') ? 'https:' + url : url).href; } catch { return ''; }
 }
+function mobileEpisodeArtwork(host, stills, fallback) {
+  host.dataset.episodeArtwork = '1';
+  const urls = [...new Set(stills.map(mobileDetailCoverUrl).filter(Boolean))].slice(0, 3);
+  const posterUrl = mobileDetailCoverUrl(fallback);
+  if (posterUrl && !urls.includes(posterUrl)) urls.push(posterUrl);
+  if (!urls.length) return;
+  const img = document.createElement('img');
+  img.loading = 'lazy'; img.decoding = 'async'; img.alt = '';
+  img.onerror = () => {
+    if (img.isConnected && ++index < urls.length) show();
+    else img.remove();
+  };
+  let index = 0;
+  const show = () => {
+    img.classList.toggle('episode-poster-fallback',urls[index] === posterUrl);
+    img.src = urls[index];
+  };
+  host.prepend(img);
+  show();
+}
 function mobileDetailSetCover(pg,candidates,preloaded) {
   const frame = $('.mobile-detail-cover',pg);
   const urls = [...new Set(candidates.map(mobileDetailCoverUrl).filter(Boolean))];
@@ -255,7 +275,27 @@ const PANELS = {
       const h = S.history.find(x => String(x.id) === String(d.id) && String(x.season) === String(sObj.season) && String(x.episode) === b.dataset.e);
       mobilePlayDetail(d,seasons,sObj.season,b.dataset.e,h);
     });
-    const season=String(sObj.season);(async()=>{const match=X.T||await tmFind(d);if(!alivePg(X.pg)||X.tab!=='eps'||X.episodeRender!==generation||String(X.cur)!==season||!match||match.kind!=='tv')return;const data=await tmdb('/tv/'+encodeURIComponent(match.tmdb)+'/season/'+encodeURIComponent(season));if(!alivePg(X.pg)||X.tab!=='eps'||X.episodeRender!==generation||String(X.cur)!==season)return;const rows=new Map((data.episodes||[]).map(x=>[String(x.episode_number),x]));$$('.mobile-episode',p).forEach(b=>{const ep=rows.get(String(b.dataset.e));if(!ep)return;const imgPath=ep.still_path;if(imgPath){const img=document.createElement('img');img.loading='lazy';img.alt='';img.onerror=()=>img.remove();img.src=TMI(imgPath,'w500');$('.mobile-episode-art',b).prepend(img);}if(ep.name&&!/^серия\s*\d+$/i.test(ep.name))$('.mobile-episode-copy small',b).textContent=ep.name;});})().catch(()=>{});
+    const season=String(sObj.season);
+    const current=()=>alivePg(X.pg)&&X.tab==='eps'&&X.episodeRender===generation&&String(X.cur)===season;
+    (async()=>{
+      let rows=[];
+      try {
+        const match=X.T||await tmFind(d);
+        if (!current()) return;
+        if (match?.kind === 'tv' && Number(match.tmdb) > 0) {
+          const data=await tmdb('/tv/'+encodeURIComponent(match.tmdb)+'/season/'+encodeURIComponent(season));
+          if (String(data.season_number) === season && Array.isArray(data.episodes)) rows=data.episodes;
+        }
+      } catch {}
+      if (!current()) return;
+      const episodes=new Map(rows.map(ep=>[String(ep.episode_number),ep]));
+      $$('.mobile-episode',p).forEach(button=>{
+        const ep=episodes.get(button.dataset.e),path=ep?.still_path;
+        const stills=typeof path==='string' && /^\/[\w.-]+\.(?:jpe?g|png|webp)$/i.test(path) ? [TMI(path,'w300'),TMI(path,'original')] : [];
+        mobileEpisodeArtwork($('.mobile-episode-art',button),stills,d.poster);
+        if (ep?.name&&!/^серия\s*\d+$/i.test(ep.name)) $('.mobile-episode-copy small',button).textContent=ep.name;
+      });
+    })();
   },
   async trailers(p, X) {
     p.innerHTML = '<div class="spin"></div>';

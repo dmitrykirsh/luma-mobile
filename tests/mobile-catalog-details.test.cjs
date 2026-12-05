@@ -143,3 +143,30 @@ test('a TMDB series name can recover the exact AnimeOn installment from subtitle
   ctx.item.date = '2009-09-24';
   assert.equal(await runInContext('aoMobileExactDetails(item)',ctx),null);
 });
+
+test('AnimeOn video stills use its media CDN while older screenshot links keep the API origin', () => {
+  const ctx = animeFixture(null);
+  const cdn = 'https://ab18cf62-4b99-4613-a8c1-c801eda74545.selcdn.net';
+  assert.equal(runInContext('aoMobileImage("/media/vst/1735/1/b34547ff/05.webp")',ctx),cdn+'/vst/1735/1/b34547ff/05.webp');
+  assert.equal(runInContext('aoMobileImage("https://api.animeon.co/media/vst/1735/1/b34547ff/05.webp?x=2")',ctx),cdn+'/vst/1735/1/b34547ff/05.webp?x=2');
+  assert.equal(runInContext('aoMobileImage("/media/anime/screenshot/4719/1_0.jpg")',ctx),'https://api.animeon.cloud/media/anime/screenshot/4719/1_0.jpg');
+  assert.equal(runInContext('aoMobileImage("http://api.animeon.cloud/media/vst/1735/1/example.webp")',ctx),'');
+});
+
+test('an episode image retries only that episode and then its title poster', () => {
+  const script = read('details.js');
+  const classes = new Set();
+  const image = { classList:{toggle:(key,on) => on ? classes.add(key) : classes.delete(key)}, remove(){ this.isConnected = false; } };
+  const host = {dataset:{},prepend(img){ img.isConnected = true; }};
+  const ctx = createContext({URL,host,document:{createElement:() => image}});
+  runInContext(script.slice(script.indexOf('function mobileDetailCoverUrl'),script.indexOf('function mobileDetailSetCover')),ctx);
+  runInContext('mobileEpisodeArtwork(host,["https://img.example/e1.webp","https://img.example/e1.webp","https://img.example/e1-alt.webp","javascript:foo"],"https://img.example/poster.jpg")',ctx);
+  assert.equal(image.src,'https://img.example/e1.webp');
+  image.onerror();
+  assert.equal(image.src,'https://img.example/e1-alt.webp');
+  image.onerror();
+  assert.equal(image.src,'https://img.example/poster.jpg');
+  assert.ok(classes.has('episode-poster-fallback'));
+  image.onerror();
+  assert.equal(image.isConnected,false);
+});
