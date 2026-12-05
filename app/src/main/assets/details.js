@@ -46,6 +46,26 @@ function mobileDetailHeader(item,{type,original,meta,rates,genres}) {
 function mobileDetailTmdbCover(path) {
   return typeof path === 'string' && /^\/[\w.-]+\.(?:jpe?g|png|webp)$/i.test(path) ? TMI(path,'w1280') : '';
 }
+function mobileTmdbFrames(paths) {
+  return [...new Set(paths || [])].flatMap(path => {
+    const full = mobileDetailTmdbCover(path);
+    return full ? [{preview:TMI(path,'w780'),full}] : [];
+  });
+}
+function mobileRenderFrames(panel, frames) {
+  panel.innerHTML = `<div class="shots">${frames.map(({preview}, i) => `<button type="button" class="shot" data-i="${i}" aria-label="Открыть кадр ${i + 1}"><img loading="lazy" decoding="async" src="${esc(preview)}" alt=""></button>`).join('')}</div><div style="height:60px"></div>`;
+  const grid = $('.shots', panel);
+  $$('.shot', grid).forEach(button => {
+    button.onclick = () => {
+      const visible = $$('.shot', grid);
+      openLightbox(visible.map(item => frames[Number(item.dataset.i)].full), visible.indexOf(button));
+    };
+    $('img', button).onerror = () => {
+      button.remove();
+      if (!grid.childElementCount) panel.innerHTML = '<div class="empty"><h3>Кадры пока недоступны</h3></div>';
+    };
+  });
+}
 function mobileDetailCoverUrl(url) {
   if (typeof url !== 'string' || !/^(?:https:)?\/\//i.test(url)) return '';
   try { return new URL(url.startsWith('//') ? 'https:' + url : url).href; } catch { return ''; }
@@ -179,7 +199,7 @@ async function openDetails(id, opts = {}, existingPg = null) {
   const anime = [6,7].includes(Number(d.type));
   if (!inf.description && pre?.T?.overview) inf.description = pre.T.overview;
   const people = d.people || {};
-  const X = { d, inf, seasons, serial, anime, animeGenres:[], cur: null, tab: '', T: null, trailers: null, shots: [], recsP: null, pg };
+  const X = { d, inf, seasons, serial, anime, animeGenres:[], cur: null, tab: '', T: null, trailers: null, frames: [], recsP: null, pg };
   const openReserve = () => openAoMobileDetails(X.animeReserveSlug,{chooseReserve:true});
   if (anime) X.getAnime = () => (X.animeDetails ||= aoMobileExactDetails(d).then(raw => {
     X.animeGenres = aoMobileGenreTags(raw);
@@ -187,6 +207,7 @@ async function openDetails(id, opts = {}, existingPg = null) {
       $('.mobile-detail-header',pg)?.insertAdjacentHTML('beforeend',`<div class="genres" aria-label="Жанры">${aoMobileGenreChips(X.animeGenres)}</div>`);
       aoMobileBindGenreChips(pg);
     }
+    if (raw && alivePg(pg) && !X.frames.length) mobileSetDetailFrames(X, aoMobileFrames(raw));
     if (raw && aoMobileReserveCatalog(raw.translations).size) {
       X.animeReserveSlug = raw.anime_url;
       if (alivePg(pg) && !$('[data-ao-reserve]',pg)) {
@@ -199,14 +220,14 @@ async function openDetails(id, opts = {}, existingPg = null) {
   const lastEp = () => { const h = S.history.find((x) => String(x.id) === String(d.id)); return h && h.season ? h : null; };
   X.cur = seasons.find(s => String(s.season) === String(lastEp()?.season))?.season || seasons[0]?.season;
   pg._x = X;
-  if (pre && pre.T) { X.T = pre.T; X.shots = pre.T.shots || []; X.logoImg = pre.logo; X.rates = pre.rates; X.pre = true; }
+  if (pre && pre.T) { X.T = pre.T; X.frames = mobileTmdbFrames(pre.T.shots); X.logoImg = pre.logo; X.rates = pre.rates; X.pre = true; }
   const tabs = [['about', d.type === 4 ? 'О шоу' : d.kind === 'tv' || serial ? 'О сериале' : 'О фильме']];
   if (serial) tabs.push(['eps', 'Серии']);
   const franchiseLabel = mobileContinuityLabel(d._tmdb, d.type);
   if (franchiseLabel) tabs.push(['filmSeries',franchiseLabel]);
   tabs.push(['trailers', 'Трейлеры']);
   if ((people.actors || []).length || (people.directors || []).length) tabs.push(['cast', 'Актёры']);
-  if (X.shots.length > 1) tabs.push(['shots', 'Кадры']);
+  if (X.frames.length) tabs.push(['shots', 'Кадры']);
   tabs.push(['more', 'Похожее']);
   X.tabs = tabs;
   const kp = Number(d.kp_rating) || 0, im = Number(d.imdb_rating) || 0;
@@ -259,6 +280,14 @@ function selectTab(X, k) {
   $$('#dTabs .chip', X.pg).forEach(b => { const on = b.dataset.dtab === k; b.classList.toggle('on',on); b.setAttribute('aria-pressed',String(on)); });
   const p = $('#dPanel', X.pg); if (!p) return;
   (PANELS[k] || PANELS.about)(p, X);
+}
+function mobileSetDetailFrames(X, frames) {
+  if (!frames.length || X.frames.length) return;
+  const next = $('[data-dtab=more]', X.pg);
+  if (!next) return;
+  X.frames = frames;
+  next.insertAdjacentHTML('beforebegin', '<button type="button" class="chip" data-dtab="shots" aria-pressed="false">Кадры</button>');
+  X.tabs.splice(X.tabs.length - 1, 0, ['shots', 'Кадры']);
 }
 const dFact = (k, v) => (v ? `<b>${esc(k)}</b><span>${esc(v)}</span>` : '');
 function mobileContinuityLabel(record, type) {
@@ -363,10 +392,7 @@ const PANELS = {
       host.innerHTML = row(result.core?.name || 'Порядок просмотра',result.core?.items,true,result.core?.label) + (result.groups || []).map(group => row(group.name,group.items,true,group.label)).join('') + row('Связанные работы',result.related) || (seasons.length ? '' : '<div class="empty"><h3>Подтверждённых частей пока нет</h3></div>');
     } catch { X.continuity = null; if (alivePg(pg) && X.tab === 'filmSeries' && host.isConnected) { host.innerHTML = '<div class="empty"><h3>Не удалось загрузить части</h3><button class="btn" data-film-series-retry>Повторить</button></div>'; $('[data-film-series-retry]',host).onclick = () => PANELS.filmSeries(p,X); } }
   },
-  async shots(p, X) {
-    p.innerHTML = `<div class="shots">${X.shots.map((b, i) => `<button class="shot" data-i="${i}"><img loading="lazy" src="${esc(TMI(b, 'w780'))}" alt=""></button>`).join('')}</div><div style="height:60px"></div>`;
-    $$('.shot', p).forEach((b) => (b.onclick = () => openLightbox(X.shots.map((s) => TMI(s, 'w1280')), +b.dataset.i)));
-  },
+  shots(p, X) { mobileRenderFrames(p, X.frames); },
   async more(p, X) {
     const { d, inf } = X;
     p.innerHTML = '<div id="partsWrap"></div><div id="simWrap"><div class="spin"></div></div>';
@@ -401,11 +427,11 @@ async function detailsEnhance(X) {
   if (!alivePg(pg)) return;
   if (!T) { X.recsP = Promise.resolve(null); return; }
   const had = X.pre;
-  X.T = T; X.shots = T.shots || [];
+  X.T = T;
   if (!X.inf.description && T.overview) { X.inf.description = T.overview; if (X.tab === 'about') { X.tab = ''; selectTab(X, 'about'); } }
   if (!had) mobileDetailSetCover(pg,mobileLumaCoverUrls(d,T));
   if (!had && T.logo) { const img = new Image(); img.className = 'logo-img'; img.alt = d.name; img.onload = () => { X.logoImg = img; if (alivePg(pg)) mobileDetailSetLogo(pg,img,d._tmdb?.images?.logos?.find(l => l.file_path === T.logo)?.iso_639_1,X.anime && Boolean(T.record)); }; img.src = TMI(T.logo, 'w500'); }
-  if (X.shots.length > 1 && !$('[data-dtab=shots]', pg)) { $('[data-dtab=more]', pg)?.insertAdjacentHTML('beforebegin', '<button class="chip" data-dtab="shots" aria-pressed="false">Кадры</button>'); X.tabs.splice(X.tabs.length - 1, 0, ['shots', 'Кадры']); }
+  mobileSetDetailFrames(X, mobileTmdbFrames(T.shots));
   X.recsP = Promise.resolve((T.recs || []).filter(x => x.poster_path).map(x => tmdbCard(x,T.kind)).filter(x => x && x.tmdbId !== T.tmdb));
   const franchise = mobileContinuityLabel(T.record,d.type);
   if (franchise && !$('[data-dtab=filmSeries]',pg)) $('[data-dtab=more]',pg)?.insertAdjacentHTML('beforebegin',`<button class="chip" data-dtab="filmSeries" aria-pressed="false">${franchise}</button>`);

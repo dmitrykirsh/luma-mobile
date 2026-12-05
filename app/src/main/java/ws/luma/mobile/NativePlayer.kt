@@ -45,6 +45,7 @@ class NativePlayer(private val activity: Activity, private val root: FrameLayout
     private var videoResizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
     private val reserveHttp by lazy {
         OkHttpClient.Builder()
+            .dns(ReserveCdnDns())
             .connectTimeout(12, TimeUnit.SECONDS)
             .readTimeout(20, TimeUnit.SECONDS)
             .build()

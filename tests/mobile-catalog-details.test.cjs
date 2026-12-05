@@ -153,6 +153,50 @@ test('AnimeOn video stills use its media CDN while older screenshot links keep t
   assert.equal(runInContext('aoMobileImage("http://api.animeon.cloud/media/vst/1735/1/example.webp")',ctx),'');
 });
 
+test('AnimeOn gallery chooses real episode stills ahead of additional images and skips non-frames', () => {
+  const ctx = animeFixture({episode_screenshots:{
+    1:['/media/anime/screenshot/4719/1_0.jpg','/media/anime/screenshot/4719/1_1.jpg','/media/anime/screenshot/4719/1_0.jpg'],
+    2:['/media/vst/4719/2/abc/01.webp?format=webp','javascript:bad','/api/player'],
+    note:['/poster.png'], 3:null
+  }});
+  const frames = Array.from(runInContext('aoMobileFrames(record)',ctx),x=>x.full);
+  assert.deepEqual(frames,[
+    'https://api.animeon.cloud/media/anime/screenshot/4719/1_0.jpg',
+    'https://ab18cf62-4b99-4613-a8c1-c801eda74545.selcdn.net/vst/4719/2/abc/01.webp?format=webp',
+    'https://api.animeon.cloud/media/anime/screenshot/4719/1_1.jpg'
+  ]);
+  assert.deepEqual(Array.from(runInContext('aoMobileEpisodeStills(record.episode_screenshots[3])',ctx)),[]);
+  assert.equal(runInContext('aoMobileFrames({poster:"/poster.jpg"}).length',ctx),0);
+});
+
+test('the mobile gallery can open a single real frame without adding an empty or duplicate tab', () => {
+  const source = read('details.js'), inserted = [];
+  const next = {insertAdjacentHTML:(_position,html)=>inserted.push(html)};
+  const ctx = createContext({TMI:(path,size)=>size+path,$:()=>next,X:{pg:{},frames:[],tabs:[['about','About'],['more','More']]}});
+  runInContext(source.slice(source.indexOf('function mobileDetailTmdbCover'),source.indexOf('function mobileRenderFrames')),ctx);
+  runInContext(source.slice(source.indexOf('function mobileSetDetailFrames'),source.indexOf('const dFact')),ctx);
+  runInContext('mobileSetDetailFrames(X,mobileTmdbFrames(["",null,"https://example.invalid/not-a-TMDB-path.jpg"]))',ctx);
+  assert.equal(inserted.length,0);
+  runInContext('mobileSetDetailFrames(X,mobileTmdbFrames(["/one.webp","/one.webp"]));mobileSetDetailFrames(X,mobileTmdbFrames(["/other.png"]));',ctx);
+  assert.equal(inserted.length,1);
+  assert.match(inserted[0],/data-dtab="shots"/);
+  assert.deepEqual(Array.from(ctx.X.tabs,row=>row[0]),['about','shots','more']);
+  assert.deepEqual(Array.from(ctx.X.frames,x=>x.full),['w1280/one.webp']);
+});
+
+test('AnimeOn TMDB fallback uses episode stills from the verified continuation season', async () => {
+  const ctx = animeFixture(null), calls = [];
+  Object.assign(ctx,{
+    item:{name:'Клинок королевы [ТВ-2]',type:7}, raw:{aired_at:'2009-09-24'},
+    detail:{id:45502,seasons:[{season_number:2,air_date:'2009-09-24'}],images:{backdrops:[{file_path:'/series.png'}]}},
+    mobileTmdbFrames:paths=>paths, tmdb:async path=>{calls.push(path);return {season_number:2,episodes:[{still_path:'/season-two.png'}]};}
+  });
+  assert.deepEqual(Array.from(await runInContext('aoMobileTmdbFrames(item,raw,detail)',ctx)),['/season-two.png']);
+  assert.deepEqual(calls,['/tv/45502/season/2']);
+  ctx.tmdb = async () => ({season_number:1,episodes:[{still_path:'/wrong-season.png'}]});
+  assert.deepEqual(Array.from(await runInContext('aoMobileTmdbFrames(item,raw,detail)',ctx)),[]);
+});
+
 test('an episode image retries only that episode and then its title poster', () => {
   const script = read('details.js');
   const classes = new Set();
