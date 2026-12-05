@@ -128,9 +128,10 @@ function mobileDetailSetLogo(pg,img,language,retainTitle = false) {
 function mobileDetailActionLabel(title,hint = '') {
   return `${ico('play')}<span class="mobile-detail-action-label"><span>${esc(title)}</span>${hint ? `<small>${esc(hint)}</small>` : ''}</span>`;
 }
-function mobileDetailProviderBar(anime = false) {
+const mobileDetailReserveButton = () => `<button type="button" data-ao-reserve>${ico('play')} Резервный плеер</button>`;
+function mobileDetailProviderBar(anime = false, reserve = false) {
   const data = anime ? 'data-ao-source' : 'data-mobile-source';
-  return `<div class="mobile-source-bar mobile-detail-providers${anime?' ao-source-bar':''}" role="group" aria-label="Другие источники"><button ${data}="rutube"><img src="platforms/rutube-icon.svg" alt="">Rutube</button><button ${data}="vk"><img src="platforms/vk-video.svg" alt="">VK Видео</button></div>`;
+  return `<div class="mobile-source-bar mobile-detail-providers${anime?' ao-source-bar':''}" role="group" aria-label="Другие источники">${reserve?mobileDetailReserveButton():''}<button ${data}="rutube"><img src="platforms/rutube-icon.svg" alt="">Rutube</button><button ${data}="vk"><img src="platforms/vk-video.svg" alt="">VK Видео</button></div>`;
 }
 
 function mobileDetailSources(d,seasons,season,episode) {
@@ -179,11 +180,19 @@ async function openDetails(id, opts = {}, existingPg = null) {
   if (!inf.description && pre?.T?.overview) inf.description = pre.T.overview;
   const people = d.people || {};
   const X = { d, inf, seasons, serial, anime, animeGenres:[], cur: null, tab: '', T: null, trailers: null, shots: [], recsP: null, pg };
+  const openReserve = () => openAoMobileDetails(X.animeReserveSlug,{chooseReserve:true});
   if (anime) X.getAnime = () => (X.animeDetails ||= aoMobileExactDetails(d).then(raw => {
     X.animeGenres = aoMobileGenreTags(raw);
     if (alivePg(pg) && X.animeGenres.length && !$('.mobile-detail-header .genres',pg)) {
       $('.mobile-detail-header',pg)?.insertAdjacentHTML('beforeend',`<div class="genres" aria-label="Жанры">${aoMobileGenreChips(X.animeGenres)}</div>`);
       aoMobileBindGenreChips(pg);
+    }
+    if (raw && aoMobileReserveCatalog(raw.translations).size) {
+      X.animeReserveSlug = raw.anime_url;
+      if (alivePg(pg) && !$('[data-ao-reserve]',pg)) {
+        $('.mobile-detail-providers',pg)?.insertAdjacentHTML('afterbegin',mobileDetailReserveButton());
+        $('[data-ao-reserve]',pg)?.addEventListener('click',openReserve);
+      }
     }
     return raw;
   }).catch(error => { X.animeDetails = null; throw error; }));
@@ -214,13 +223,14 @@ async function openDetails(id, opts = {}, existingPg = null) {
     const rates = (kp ? rateChip('kp',rateCls(kp),kp.toFixed(1),'Кинопоиск') : '') + (im ? rateChip('imdb',rateCls(im),im.toFixed(1),'IMDb') : '') + (X.rates || '');
     const genres = anime ? aoMobileGenreChips(X.animeGenres) : (inf.genre || []).map(g => `<button class="gchip" data-genre="${esc(g)}">${esc(g)}</button>`).join('');
     const title = mobileDetailHeader(d,{type:[TYPES[d.type],inf.age ? inf.age + '+' : ''].filter(Boolean).join(' · '),original:d.origin_name || inf.name_eng,meta:[d.year,inf.time,serial ? `${seasons.length} сез.` : '',...(inf.country || []).slice(0,2),d.quality],rates,genres});
-    pg.insertAdjacentHTML('afterbegin',title + `<div class="da"><button class="btn primary" id="dplay">${mobileDetailActionLabel(label,hint)}</button>${rsm ? `<button class="ib" id="dstart" aria-label="С начала">${ico('restart')}</button>` : ''}<button class="ib ${isFav(d.id) ? 'on' : ''}" id="dfav" aria-label="${isFav(d.id) ? 'Убрать из избранного' : 'Добавить в избранное'}" aria-pressed="${isFav(d.id)}">${ico('heart')}</button></div>` + mobileDetailProviderBar());
+    pg.insertAdjacentHTML('afterbegin',title + `<div class="da"><button class="btn primary" id="dplay">${mobileDetailActionLabel(label,hint)}</button>${rsm ? `<button class="ib" id="dstart" aria-label="С начала">${ico('restart')}</button>` : ''}<button class="ib ${isFav(d.id) ? 'on' : ''}" id="dfav" aria-label="${isFav(d.id) ? 'Убрать из избранного' : 'Добавить в избранное'}" aria-pressed="${isFav(d.id)}">${ico('heart')}</button></div>` + mobileDetailProviderBar(false,!!X.animeReserveSlug));
     if (cover) $('.mobile-detail-cover',pg).replaceWith(cover);
     mobileDetailSetCover(pg,mobileLumaCoverUrls(d,X.T),pre?.cover);
     $('#dplay',pg).onclick = () => mobilePlayDetail(d,seasons,sn,ep,h);
     $('#dstart',pg)?.addEventListener('click',() => mobilePlayDetail(d,seasons,sn,ep,h,true));
     $('#dfav', pg).onclick = () => { const button = $('#dfav', pg), on = toggleFav(d); button.classList.toggle('on', on); button.setAttribute('aria-pressed', String(on)); button.setAttribute('aria-label', on ? 'Убрать из избранного' : 'Добавить в избранное'); };
     $$('.mobile-source-bar [data-mobile-source]',pg).forEach(b => b.onclick = () => openMobileSource(b.dataset.mobileSource,d,sn,ep,seasons));
+    $('[data-ao-reserve]',pg)?.addEventListener('click',openReserve);
     $$('[data-genre]',pg).forEach(b => b.onclick = () => { const cat = SEC_CAT[d.type] ?? 0; mobileSetCatalog(cat,cat === 2 && d._tmdb ? 'tmdb' : catState.source); catState.genre = b.dataset.genre; catState.sort = 0; while (PG.length) popPage(); switchTab('cat',true); });
     if (anime) aoMobileBindGenreChips(pg);
     if (X.logoImg) mobileDetailSetLogo(pg,X.logoImg,d._tmdb?.images?.logos?.find(l => l.file_path === X.T?.logo)?.iso_639_1,anime && Boolean(X.T?.record));

@@ -636,7 +636,7 @@ html{scrollbar-width:none}
   color:#c2c6d2;
   font:600 12px/1.25 var(--body);
 }
-.mobile-title-page .mobile-detail-providers button img{width:14px;height:14px}
+.mobile-title-page .mobile-detail-providers button :is(img,svg){width:14px;height:14px}
 .mobile-title-page .dtabs{
   top:calc(var(--sat) + 56px);
   gap:6px;

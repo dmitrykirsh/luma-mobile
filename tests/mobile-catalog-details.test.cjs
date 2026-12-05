@@ -170,3 +170,39 @@ test('an episode image retries only that episode and then its title poster', () 
   image.onerror();
   assert.equal(image.isConnected,false);
 });
+
+test('AnimeOn reserves only provider-listed Kodik voices for the exact episode', () => {
+  const ctx = animeFixture(null);
+  ctx.tracks = {
+    AniDUB:{episodes:{1:{link:'//kodikplayer.com/seria/166723/5299/720p'},2:{link:'https://kodikplayer.com/seria/166724/32/720p'}}},
+    Persona99:{episodes:{1:{link:'https://kodikplayer.com/seria/166725/34/720p'}}},
+    unknown:{episodes:{2:{link:'https://kodikplayer.com.untrusted.test/seria/166726/53/720p'}}}
+  };
+  const episodes = runInContext('aoMobileReserveCatalog(tracks)',ctx);
+  assert.deepEqual([...episodes.keys()],['1','2']);
+  assert.deepEqual(Array.from(episodes.get('1'),x=>x.voice),['AniDUB','Persona99']);
+  assert.deepEqual(Array.from(episodes.get('2'),x=>x.id),['166724']);
+  assert.equal(episodes.get('1')[0].url,'https://kodikplayer.com/seria/166723/5299/720p');
+});
+
+test('reserve progress acknowledges the seek, preserves primary progress and accepts deliberate rewinds', () => {
+  const ctx = animeFixture(null), writes = [], history = [], launches = [];
+  Object.assign(ctx, {
+    item:{id:'ao:queen',name:'Клинок королевы'}, choice:{id:'123',voice:'AniDUB',url:'https://kodikplayer.com/seria/123/xyz/720p'},
+    NATIVE:{aoOpenReserve:(...args)=>launches.push(args)}, NP:{on:false}, S:{history:[]},
+    aoMobilePlaySequence:0, mobileSourceProgressKey:(provider,video,id,s,e)=>`${provider}~${video}~${id}:${s}:${e}`,
+    resumeInfo:key=>key==='external~123~ao:queen:1:1'?{t:175,d:1200}:null, storeProgress:(...args)=>writes.push(args), addHistory:(...args)=>history.push(args)
+  });
+  runInContext('aoMobileStartReserve(item,1,choice)',ctx);
+  assert.equal(launches[0][2],175);
+  const feedback = (token,time) => runInContext(`lumaAnimeReservePlayback(${token},JSON.stringify({state:'progress',time:${time},duration:1200}))`,ctx);
+  feedback(0,201);
+  feedback(1,2);
+  assert.equal(writes.length,0);
+  assert.equal(history.length,0);
+  feedback(1,175);
+  feedback(1,70);
+  assert.deepEqual(writes,[['external~123~ao:queen:1:1',175,1200],['external~123~ao:queen:1:1',70,1200]]);
+  assert.equal(history.length,1);
+  assert.equal(history[0][3].source,'external');
+});

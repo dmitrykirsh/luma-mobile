@@ -58,7 +58,7 @@ async function openMobileSource(provider,d,season,episode,choices=[]){
 }
 let mobileSourceRequest=0;
 const mobileSourceProgressKey=(provider,videoId,id,season,episode)=>provider+'~'+videoId+'~'+progKey(id,season,episode);
-function mobileEpisodeProgressPct(id,season,episode){const tail='~'+progKey(id,season,episode);let best=resumeInfo(id,season,episode);for(const [key,p] of Object.entries(S.progress||{})){if(!/^(?:vk|rutube)~[^~]+~/.test(key)||!key.endsWith(tail)||!p||p.t<10||!p.d||p.t>=p.d-45)continue;if(!best||Number(p.ts||0)>Number(best.ts||0))best=p;}return best?Math.min(100,Math.round(best.t/best.d*100)):0;}
+function mobileEpisodeProgressPct(id,season,episode){const tail='~'+progKey(id,season,episode);let best=resumeInfo(id,season,episode);for(const [key,p] of Object.entries(S.progress||{})){if(!/^(?:vk|rutube|external)~[^~]+~/.test(key)||!key.endsWith(tail)||!p||p.t<10||!p.d||p.t>=p.d-45)continue;if(!best||Number(p.ts||0)>Number(best.ts||0))best=p;}return best?Math.min(100,Math.round(best.t/best.d*100)):0;}
 async function playMobileSource(provider,d,season,episode,video,opts={}){
   if(!NATIVE?.npStart)return toast('Плеер недоступен');
   const origin=PG.at(-1)||null,originTab=tab,request=++mobileSourceRequest,oldToken=NP.token,stillHere=()=>origin?alivePg(origin):PG.length===0&&tab===originTab;

@@ -282,6 +282,63 @@ function aoMobileFranchiseHTML(franchise, nodes = aoMobileFranchiseTimeline(fran
   });
   return `<h3 class="ph3 mobile-continuity-heading">По дате выхода <span class="mobile-continuity-label">${nodes.length} ${plural(nodes.length,'тайтл','тайтла','тайтлов')} · AnimeOn</span></h3><div class="row mobile-film-order ao-franchise-row">${cards.join('')}</div>`;
 }
+
+function aoMobileReserveCatalog(translations) {
+  const episodes = new Map();
+  for (const [voice, entry] of Object.entries(translations || {})) {
+    if (!voice.trim()) continue;
+    for (const [number, episode] of Object.entries(entry?.episodes || {})) {
+      if (!/^[1-9]\d{0,5}$/.test(number) || typeof episode?.link !== 'string') continue;
+      let url;
+      try { url = new URL(episode.link.startsWith('//') ? 'https:' + episode.link : episode.link); } catch { continue; }
+      const key = /^\/(?:seria|video|serial)\/(\d+)\/[A-Za-z0-9_-]+\/\d+p$/.exec(url.pathname);
+      if (!key || url.origin !== 'https://kodikplayer.com' || url.username || url.password) continue;
+      if (!episodes.has(number)) episodes.set(number,[]);
+      episodes.get(number).push({voice,id:key[1],url:url.href});
+    }
+  }
+  return episodes;
+}
+
+let aoMobileReserveSession = null;
+let aoMobileReserveToken = 0;
+const aoMobileWasReserve = history => history?.source === 'external' || history?.source === 'reserve';
+function aoMobileStartReserve(item, episode, choice) {
+  if (!NATIVE?.aoOpenReserve) { toast('Резервный плеер недоступен'); return; }
+  if (NP.on) npClose(true);
+  aoMobilePlaySequence++;
+  const key = mobileSourceProgressKey('external',choice.id,item.id,'1',episode);
+  const token = ++aoMobileReserveToken;
+  const previous = S.history.find(h=>String(h.id)===String(item.id)&&String(h.season)==='1'&&Number(h.episode)===episode);
+  const synced = aoMobileWasReserve(previous) && !previous.reserveId && previous.voice===choice.voice ? resumeInfo(item.id,'1',episode) : null;
+  const offset = resumeInfo(key)?.t || synced?.t || 0;
+  aoMobileReserveSession = {token,item,episode,choice,key,offset,awaitingOffset:offset>0,started:false,finished:false};
+  const title = `${item.name} · Серия ${episode} · ${choice.voice}`;
+  try { NATIVE.aoOpenReserve(choice.url,title,offset,token); }
+  catch { aoMobileReserveSession = null; toast('Не удалось открыть резервный плеер'); }
+}
+
+function lumaAnimeReservePlayback(token,input) {
+  const ctx = aoMobileReserveSession;
+  if (ctx?.token !== token) return;
+  let data;
+  try { data = JSON.parse(input); } catch { return; }
+  if (data?.state === 'closed') {
+    aoMobileReserveSession = null;
+    if (ctx.started) { refreshAfterPlay(); window.syncAfterPlay?.(); }
+    return;
+  }
+  if (!data || data.state !== 'progress' || ctx.finished || !Number.isFinite(data.time) || !Number.isFinite(data.duration)
+      || data.time < 1 || data.time > data.duration + 2 || data.duration < 120 || data.duration > 86400) return;
+  if (ctx.awaitingOffset && data.time < ctx.offset - 1) return;
+  ctx.awaitingOffset = false;
+  if (!ctx.started) {
+    ctx.started = true;
+    addHistory(ctx.item,'1',ctx.episode,{source:'external',voice:ctx.choice.voice,aoSlug:String(ctx.item.id).slice(3),reserveId:ctx.choice.id});
+  }
+  storeProgress(ctx.key,data.time,data.duration);
+  ctx.finished = data.time > data.duration - 45;
+}
 async function openAoMobileDetails(slug, opts = {}, existingPg = null) {
   const pg = existingPg || pushPage();
   pg.classList.add('mobile-title-page');
@@ -296,20 +353,22 @@ async function openAoMobileDetails(slug, opts = {}, existingPg = null) {
     item.poster = aoMobileImage(raw.anime_poster || raw.poster || md.anime_poster || '') || item.poster;
     const description = raw.description || md.anime_description || md.description || 'Описание пока недоступно.';
     const genres = aoMobileGenreTags(raw);
-    const hosted=raw.self_hosted||{}, voices=hosted.translations||{};
+    const hosted=raw.self_hosted||{}, voices=hosted.translations||{}, reserve=aoMobileReserveCatalog(raw.translations);
     const rating=Number(raw.animeon_rating?.average),ratingCount=Number(raw.animeon_rating?.count)||0,shiki=Number(md.shikimori_rating),studios=(Array.isArray(md.anime_studios)?md.anime_studios:[]).filter(x=>typeof x==='string'&&x.trim()).slice(0,2),duration=Number(md.duration)||0,trailer=/^[\w-]{11}$/.test(String(raw.trailer_id||''))?String(raw.trailer_id):'';
 
-    const episodes=[...new Set((Array.isArray(hosted.episodes)?hosted.episodes:[]).map(Number).filter(n=>Number.isInteger(n)&&n>0))].sort((a,b)=>a-b);
+    const nativeEpisodes=[...new Set((Array.isArray(hosted.episodes)?hosted.episodes:[]).map(Number).filter(n=>Number.isInteger(n)&&n>0))].sort((a,b)=>a-b);
+    const episodes=[...new Set([...nativeEpisodes,...Array.from(reserve.keys(),Number)])].sort((a,b)=>a-b);
     const franchise = aoMobileFranchiseTimeline(raw.franchise);
     const parts = aoMobileFranchiseHTML(raw.franchise,franchise);
     const partIds = franchise.map(aoMobileFranchiseSlug).filter(Boolean).map(slug => 'ao:' + slug);
     const history=S.history.find(h=>String(h.id)===String(item.id)), last=Number(history?.episode), first=episodes.includes(last)?last:episodes[0];
     item._ao={animeId:String(raw.id||''),translations:voices};
     const seasons=[{season:'1',episodes}];
+    const nativeSeasons=[{season:'1',episodes:nativeEpisodes}];
     const stills=raw.episode_screenshots||{};
     const covers = [raw.backdrop_url,raw.backdrop,raw.background,md.backdrop_url,md.backdrop,...Object.values(stills).filter(Array.isArray).flat().slice(0,2)].filter(x => typeof x === 'string' && x).map(aoMobileImage);
     let allEpisodes=false;
-    const episodeCard=n=>`<button class="ao-episode" data-ao-episode="${n}"><span class="ao-episode-art"><span class="ao-episode-play">▶</span></span><span class="ao-episode-copy"><b>Серия ${n}</b><small>Озвучек: ${(voices[String(n)]||[]).length}</small></span></button>`;
+    const episodeCard=n=>`<button class="ao-episode" data-ao-episode="${n}"><span class="ao-episode-art"><span class="ao-episode-play">▶</span></span><span class="ao-episode-copy"><b>Серия ${n}</b><small>${voices[n]?.length ? 'Озвучек: '+voices[n].length : 'Резервный плеер'}</small></span></button>`;
     const showRating=rating>0&&rating<=10, showShiki=shiki>0&&shiki<=10;
     const tabs=[['about','Об аниме'],...(episodes.length?[['eps','Серии']]:[]),...(parts?[['franchise',AO_MOBILE_FRANCHISE_LABEL]]:[]),...(trailer?[['trailer','Трейлер']]:[]),...(/^\d{1,9}$/.test(String(raw.shikimori_id||''))?[['characters','Персонажи']]:[]),['more','Похожее']];
     const rates = (item.kp_rating>0&&item.kp_rating<=10?rateChip('kp',rateCls(item.kp_rating),item.kp_rating.toFixed(1),'Кинопоиск'):'') +
@@ -318,7 +377,7 @@ async function openAoMobileDetails(slug, opts = {}, existingPg = null) {
       (showRating?`<span class="rate ${rateCls(rating)}" title="AnimeOn${ratingCount?' · '+esc(ratingCount.toLocaleString('ru-RU'))+' оценок':''}"><small>AnimeOn</small><b>${rating.toFixed(1)}</b></span>`:'');
     const title = mobileDetailHeader(item,{type:TYPES[item.type] || 'Аниме',original:item.origin_name,meta:[item.year,duration ? `${duration} мин` : '',episodes.length ? `${episodes.length} сер.` : ''],rates,genres:aoMobileGenreChips(genres)});
     const actions = `<div class="da ao-mobile-play">${episodes.length?`<button class="btn primary" data-ao-play="${first}">${mobileDetailActionLabel(history?'Продолжить':'Смотреть','Серия '+first)}</button>`:''}<button class="ib ao-favorite ${isFav(item.id)?'on':''}" data-ao-favorite aria-label="${isFav(item.id)?'Убрать из избранного':'Добавить в избранное'}" aria-pressed="${isFav(item.id)}">${ico('heart')}</button></div>`;
-    pg.innerHTML = `${backBtn()}<div class="ao-mobile-detail ao-detail-unified">${title}${actions}${mobileDetailProviderBar(true)}<div class="dtabs ao-detail-tabs" role="tablist">${tabs.map(([id,label])=>`<button class="chip" role="tab" data-ao-tab="${id}">${label}</button>`).join('')}</div><div class="dpanel ao-detail-panels"><section data-ao-panel="about"><p class="desc ao-mobile-description ${description.length>220?'cl':''}" data-ao-description>${esc(description)}</p>${description.length>220?'<button class="more" data-ao-description-toggle aria-expanded="false">Читать полностью</button>':''}${studios.length?`<div class="facts"><b>Студия</b><span>${esc(studios.join(', '))}</span></div>`:''}</section><section data-ao-panel="eps" hidden>${episodes.length?`<div class="ao-episodes-title">Серии · ${episodes.length}</div><div class="ao-episode-grid">${episodes.slice(0,12).map(episodeCard).join('')}</div>${episodes.length>12?`<button class="ao-episodes-more" data-ao-expand aria-expanded="false">Все серии · ${episodes.length} <span>↓</span></button>`:''}`:'<div class="ao-mobile-notice">Серии AnimeOn пока недоступны.</div>'}</section><section data-ao-panel="trailer" hidden>${trailer?'<button class="ao-trailer-button" data-ao-trailer>▶ Трейлер · YouTube ↗</button>':''}</section><section data-ao-panel="characters" hidden><button class="ao-character-open" data-ao-characters>Персонажи <span>›</span></button></section><section data-ao-panel="franchise" hidden>${parts}</section><section data-ao-panel="more" hidden><section class="ao-recs" hidden></section><p class="ao-more-empty" >Подбираем похожее…</p></section></div></div>`;
+    pg.innerHTML = `${backBtn()}<div class="ao-mobile-detail ao-detail-unified">${title}${actions}${mobileDetailProviderBar(true,reserve.size > 0)}<div class="dtabs ao-detail-tabs" role="tablist">${tabs.map(([id,label])=>`<button class="chip" role="tab" data-ao-tab="${id}">${label}</button>`).join('')}</div><div class="dpanel ao-detail-panels"><section data-ao-panel="about"><p class="desc ao-mobile-description ${description.length>220?'cl':''}" data-ao-description>${esc(description)}</p>${description.length>220?'<button class="more" data-ao-description-toggle aria-expanded="false">Читать полностью</button>':''}${studios.length?`<div class="facts"><b>Студия</b><span>${esc(studios.join(', '))}</span></div>`:''}</section><section data-ao-panel="eps" hidden>${episodes.length?`<div class="ao-episodes-title">Серии · ${episodes.length}</div><div class="ao-episode-grid">${episodes.slice(0,12).map(episodeCard).join('')}</div>${episodes.length>12?`<button class="ao-episodes-more" data-ao-expand aria-expanded="false">Все серии · ${episodes.length} <span>↓</span></button>`:''}`:'<div class="ao-mobile-notice">Серии AnimeOn пока недоступны.</div>'}</section><section data-ao-panel="trailer" hidden>${trailer?'<button class="ao-trailer-button" data-ao-trailer>▶ Трейлер · YouTube ↗</button>':''}</section><section data-ao-panel="characters" hidden><button class="ao-character-open" data-ao-characters>Персонажи <span>›</span></button></section><section data-ao-panel="franchise" hidden>${parts}</section><section data-ao-panel="more" hidden><section class="ao-recs" hidden></section><p class="ao-more-empty" >Подбираем похожее…</p></section></div></div>`;
     const selectAoTab=id=>{$$('[data-ao-tab]',pg).forEach(b=>{const on=b.dataset.aoTab===id;b.classList.toggle('on',on);b.setAttribute('aria-selected',String(on));});$$('[data-ao-panel]',pg).forEach(p=>p.hidden=p.dataset.aoPanel!==id);};
     aoMobileBindGenreChips(pg);
     mobileDetailSetCover(pg,covers);
@@ -340,7 +399,7 @@ async function openAoMobileDetails(slug, opts = {}, existingPg = null) {
     aoMobileRecommendations(item,partIds,()=>alivePg(pg)).then(items=>{if(!alivePg(pg))return;const empty=$('.ao-more-empty',pg);if(!items.length){if(empty)empty.textContent='Похожих аниме пока нет.';return;}if(empty)empty.hidden=true;const host=$('.ao-recs',pg);if(!host)return;host.hidden=false;host.innerHTML=`<h2>Похожее · TMDB</h2><div class="row ao-recommendations-row">${items.map(aoMobileCard).join('')}</div>`;}).catch(()=>{});
     pg._refreshAo=()=>{
       const h=S.history.find(x=>String(x.id)===String(item.id)),n=Number(h?.episode),current=episodes.includes(n)?n:episodes[0],play=$('[data-ao-play]',pg);
-      if(play&&current){play.dataset.aoPlay=String(current);play.innerHTML=mobileDetailActionLabel(h?'Продолжить':'Смотреть','Серия '+current);}
+      if(play&&current){play.dataset.aoPlay=String(current);play.innerHTML=mobileDetailActionLabel(h&&!aoMobileWasReserve(h)?'Продолжить':'Смотреть','Серия '+current);}
       $$('[data-ao-episode]',pg).forEach(b=>{
         const ep=b.dataset.aoEpisode,art=$('.ao-episode-art',b),images=Array.isArray(stills[ep])?stills[ep]:[];
         if (!art.dataset.episodeArtwork) mobileEpisodeArtwork(art,images.map(aoMobileImage),item.poster);
@@ -350,8 +409,53 @@ async function openAoMobileDetails(slug, opts = {}, existingPg = null) {
       });
     };
     pg._refreshAo();
-    $$('.ao-source-bar [data-ao-source]',pg).forEach(b=>b.onclick=()=>{const current=Number($('[data-ao-play]',pg)?.dataset.aoPlay)||episodes[0]||null;openMobileSource(b.dataset.aoSource,item,current?'1':null,current,seasons);});
-    pg.addEventListener('click', e => {const desc=e.target.closest('[data-ao-description-toggle]');if(desc){const p=$('[data-ao-description]',pg),expanded=p.classList.toggle('expanded');desc.setAttribute('aria-expanded',String(expanded));desc.textContent=expanded?'Свернуть описание':'Читать полностью';return;}if(e.target.closest('[data-ao-trailer]')){openTrailer({src:'YouTube',id:trailer});return;}if(e.target.closest('[data-ao-characters]')){openAoMobileCharacters(String(raw.shikimori_id),item.name);return;}const expand=e.target.closest('[data-ao-expand]');if(expand){allEpisodes=!allEpisodes;expand.setAttribute('aria-expanded',String(allEpisodes));$('.ao-episode-grid',pg).innerHTML=(allEpisodes?episodes:episodes.slice(0,12)).map(episodeCard).join('');expand.innerHTML=allEpisodes?'Свернуть серии <span>↑</span>':'Все серии · '+episodes.length+' <span>↓</span>';pg._refreshAo?.();if(!allEpisodes)$('.ao-episodes-title',pg)?.scrollIntoView({block:'start'});return;}const related=e.target.closest('.ao-franchise-row [data-ao-slug],.ao-recommendations-row [data-ao-slug]');if(related){openAoMobileDetails(related.dataset.aoSlug);return;}const fav=e.target.closest('[data-ao-favorite]');if(fav){const on=toggleFav(item);fav.classList.toggle('on',on);fav.setAttribute('aria-pressed',String(on));fav.setAttribute('aria-label',on?'Убрать из избранного':'Добавить в избранное');return;}const play=e.target.closest('[data-ao-play]');if(play){const ep=Number(play.dataset.aoPlay),h=S.history.find(x=>String(x.id)===String(item.id)&&Number(x.episode)===ep),sourceId=h?.source==='vk'?h.vkId:h?.source==='rutube'?h.rutubeId:'';if(sourceId)playMobileSource(h.source,item,'1',ep,{id:sourceId,title:item.name});else if(h?.source==='vk'||h?.source==='rutube')openMobileSource(h.source,item,'1',ep,seasons);else playItem(item,seasons,'1',ep,{origin:pg});return;}const b=e.target.closest('[data-ao-episode]');if(!b)return;const n=Number(b.dataset.aoEpisode),list=Array.isArray(voices[String(n)])?voices[String(n)]:[],h=S.history.find(x=>String(x.id)===String(item.id)&&Number(x.episode)===n),sourceId=h?.source==='vk'?h.vkId:h?.source==='rutube'?h.rutubeId:'';const sheet=openSheet(`<h3>Серия ${n}</h3>${sourceId?`<button class="btn primary ao-resume-source" data-ao-resume-source>Продолжить · ${h.source==='vk'?'VK Видео':'Rutube'}</button>`:''}<p class="sub">Выберите озвучку AnimeOn.</p><div class="ao-genre-list">${list.map((v,i)=>`<button class="chip" data-ao-voice="${i}">${esc(v)}</button>`).join('')||'<p class="sub">Нет доступных озвучек.</p>'}</div>`);sheet.addEventListener('click',ev=>{if(ev.target.closest('[data-ao-resume-source]')){closeSheet();playMobileSource(h.source,item,'1',n,{id:sourceId,title:item.name});return;}const choice=ev.target.closest('[data-ao-voice]');if(!choice)return;const voice=list[Number(choice.dataset.aoVoice)];closeSheet();playItem(item,seasons,'1',n,{voice,origin:pg});});});
+    const currentEpisode = () => Number($('[data-ao-play]',pg)?.dataset.aoPlay) || episodes[0] || null;
+    const historyFor = n => S.history.find(h=>String(h.id)===String(item.id)&&Number(h.episode)===n);
+    const primaryVoices = n => Array.isArray(voices[n]) ? voices[n] : [];
+    const resumeSourceId = h => h?.source==='vk' ? h.vkId : h?.source==='rutube' ? h.rutubeId : '';
+    const playPrimary = (n,voice) => playItem(item,nativeSeasons,'1',n,{voice,origin:pg});
+    const pickEpisode = (n, reserveOnly = false) => {
+      const list = reserveOnly ? [] : primaryVoices(n), alternatives = reserve.get(String(n)) || [];
+      const h = reserveOnly ? null : historyFor(n), sourceId = resumeSourceId(h);
+      const primary = list.length ? `<p class="sub">AnimeOn 2.0</p><div class="ao-genre-list">${list.map((v,i)=>`<button class="chip" data-ao-voice="${i}">${esc(v)}</button>`).join('')}</div>` : '';
+      const other = alternatives.length ? `<p class="sub">Резервный плеер · Kodik</p><div class="ao-genre-list">${alternatives.map(({voice},i)=>`<button class="chip" data-ao-reserve-voice="${i}">${esc(voice)}</button>`).join('')}</div>` : '';
+      const sheet = openSheet(`<h3>Серия ${n}</h3>${sourceId?`<button class="btn primary ao-resume-source" data-ao-resume-source>Продолжить · ${h.source==='vk'?'VK Видео':'Rutube'}</button>`:''}${primary}${other}${!list.length&&!alternatives.length?'<p class="sub">Нет доступных озвучек.</p>':''}`);
+      $$('[data-ao-voice]',sheet).forEach(b=>b.onclick=()=>{closeSheet();playPrimary(n,list[Number(b.dataset.aoVoice)]);});
+      $$('[data-ao-reserve-voice]',sheet).forEach(b=>b.onclick=()=>{closeSheet();aoMobileStartReserve(item,n,alternatives[Number(b.dataset.aoReserveVoice)]);});
+      $('[data-ao-resume-source]',sheet)?.addEventListener('click',()=>{closeSheet();playMobileSource(h.source,item,'1',n,{id:sourceId,title:item.name});});
+    };
+    const showReserve = () => {
+      const current = currentEpisode(), n = reserve.has(String(current)) ? current : episodes.find(ep=>reserve.has(String(ep)));
+      if (n) pickEpisode(n,true);
+    };
+    $('[data-ao-reserve]',pg)?.addEventListener('click',showReserve);
+    $$('.ao-source-bar [data-ao-source]',pg).forEach(b=>b.onclick=()=>{const current=currentEpisode();openMobileSource(b.dataset.aoSource,item,current?'1':null,current,seasons);});
+    pg.addEventListener('click', e => {
+      const desc=e.target.closest('[data-ao-description-toggle]');
+      if(desc){const p=$('[data-ao-description]',pg),expanded=p.classList.toggle('expanded');desc.setAttribute('aria-expanded',String(expanded));desc.textContent=expanded?'Свернуть описание':'Читать полностью';return;}
+      if(e.target.closest('[data-ao-trailer]')){openTrailer({src:'YouTube',id:trailer});return;}
+      if(e.target.closest('[data-ao-characters]')){openAoMobileCharacters(String(raw.shikimori_id),item.name);return;}
+      const expand=e.target.closest('[data-ao-expand]');
+      if(expand){allEpisodes=!allEpisodes;expand.setAttribute('aria-expanded',String(allEpisodes));$('.ao-episode-grid',pg).innerHTML=(allEpisodes?episodes:episodes.slice(0,12)).map(episodeCard).join('');expand.innerHTML=allEpisodes?'Свернуть серии <span>↑</span>':'Все серии · '+episodes.length+' <span>↓</span>';pg._refreshAo?.();if(!allEpisodes)$('.ao-episodes-title',pg)?.scrollIntoView({block:'start'});return;}
+      const related=e.target.closest('.ao-franchise-row [data-ao-slug],.ao-recommendations-row [data-ao-slug]');
+      if(related){openAoMobileDetails(related.dataset.aoSlug);return;}
+      const fav=e.target.closest('[data-ao-favorite]');
+      if(fav){const on=toggleFav(item);fav.classList.toggle('on',on);fav.setAttribute('aria-pressed',String(on));fav.setAttribute('aria-label',on?'Убрать из избранного':'Добавить в избранное');return;}
+      const play=e.target.closest('[data-ao-play]');
+      if (play) {
+        const n=currentEpisode(), h=historyFor(n), sourceId=resumeSourceId(h), alternatives=reserve.get(String(n)) || [];
+        const lastReserve=aoMobileWasReserve(h)&&alternatives.find(choice=>choice.voice===h.voice&&(!h.reserveId||choice.id===h.reserveId));
+        if (sourceId) playMobileSource(h.source,item,'1',n,{id:sourceId,title:item.name});
+        else if (h?.source==='vk'||h?.source==='rutube') openMobileSource(h.source,item,'1',n,seasons);
+        else if (lastReserve) aoMobileStartReserve(item,n,lastReserve);
+        else if (primaryVoices(n).length) playPrimary(n);
+        else pickEpisode(n,true);
+        return;
+      }
+      const episode=e.target.closest('[data-ao-episode]');
+      if (episode) pickEpisode(Number(episode.dataset.aoEpisode));
+    });
+    if(opts.chooseReserve)showReserve();
     if(opts.autoplay)$('[data-ao-play]',pg)?.click();
   } catch {
     if (alivePg(pg)) { pg.innerHTML = backBtn() + '<div class="empty" style="padding-top:35vh"><h3>Не удалось открыть аниме</h3><p>Проверьте подключение и попробуйте ещё раз.</p><button class="btn" data-ao-details-retry>Повторить</button></div>'; pg.querySelector('[data-ao-details-retry]').onclick = () => openAoMobileDetails(slug, opts, pg); }

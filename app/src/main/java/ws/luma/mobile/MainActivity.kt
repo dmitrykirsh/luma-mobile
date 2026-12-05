@@ -37,6 +37,7 @@ import org.json.JSONObject
 class MainActivity : Activity() {
     private val animeOn by lazy { AnimeOnAuth(this) }
     private var googleOverview: GoogleOverview? = null
+    private var animeReserve: AnimeReservePlayer? = null
     private val youtubeProxyLock = Any()
     private var youtubeProxy: Process? = null
     private var youtubeProxyGeneration = 0
@@ -66,6 +67,7 @@ class MainActivity : Activity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         val l = linkOf(intent); if (l.isEmpty()) return
+        animeReserve?.close()
         val (id, p) = l.split(',')
         js("window.lumaOpen && window.lumaOpen($id,${p == "1"})")
     }
@@ -157,6 +159,9 @@ class MainActivity : Activity() {
         googleOverview = GoogleOverview(this, rootLayout) { id, result ->
             js("window.lumaGoogleOverviewResult?.($id,${JSONObject.quote(result.toString())})")
         }
+        animeReserve = AnimeReservePlayer(rootLayout, loader, ::applyPlayerMode) { request, result ->
+            js("window.lumaAnimeReservePlayback?.($request,${JSONObject.quote(result.toString())})")
+        }
         setContentView(rootLayout)
         np = NativePlayer(this, rootLayout) { code -> js(code) }
         syncNet = SyncNet { code -> js(code) }
@@ -173,10 +178,11 @@ class MainActivity : Activity() {
         callback?.onCustomViewHidden()
     }
 
-    override fun onPause() { super.onPause(); js("window.lumaPause && window.lumaPause(); window.lumaYoutubePause?.()") }
+    override fun onPause() { super.onPause(); animeReserve?.pause(); js("window.lumaPause && window.lumaPause(); window.lumaYoutubePause?.()") }
 
     @Deprecated("Deprecated in Java")
     override fun onBackPressed() {
+        if (animeReserve?.close() == true) return
         if (youtubeCustomView != null) { hideYoutubeCustomView(); return }
         web.evaluateJavascript("window.lumaBack ? window.lumaBack() : false") { r -> if (r != "true") finish() }
     }
@@ -188,6 +194,8 @@ class MainActivity : Activity() {
     override fun onResume() { super.onResume(); if (::web.isInitialized) js("window.lumaReminderPermissionChanged?.()") }
 
     override fun onDestroy() {
+        animeReserve?.close(false)
+        animeReserve = null
         googleOverview?.cancel()
         googleOverview = null
         hideYoutubeCustomView()
@@ -223,6 +231,13 @@ class MainActivity : Activity() {
         }
     }
 
+    private fun applyPlayerMode(on: Boolean) {
+        requestedOrientation = if (on) ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE else ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+        immersive(on)
+        if (on) window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON) else window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        web.setBackgroundColor(if (on) Color.TRANSPARENT else Color.parseColor("#0B0C10"))
+    }
+
     inner class Bridge {
         @JavascriptInterface fun aoStatus(): String = animeOn.status()
         @JavascriptInterface fun aoLoginAsync(email: String, password: String) {
@@ -231,6 +246,9 @@ class MainActivity : Activity() {
         @JavascriptInterface fun aoLogout(): String = animeOn.logout()
         @JavascriptInterface fun aoResolveAsync(input: String, requestId: Int) {
             Thread { val result = animeOn.resolve(input); js("window.lumaAnimeOnResolve?.($requestId,${JSONObject.quote(result)})") }.start()
+        }
+        @JavascriptInterface fun aoOpenReserve(url: String, title: String, offset: Int, requestId: Int) {
+            runOnUiThread { animeReserve?.open(url, title, offset, requestId) }
         }
         @JavascriptInterface fun remindersEnabled(): Boolean = MobileReminders.enabled(this@MainActivity)
         @JavascriptInterface fun remindersMarkShown(id: String, start: Double): Boolean = MobileReminders.markShownInApp(this@MainActivity, id, start.toLong())
@@ -285,12 +303,7 @@ class MainActivity : Activity() {
 
         /** Режим плеера: ландшафт и без системных панелей; при выходе всё возвращается. */
         @JavascriptInterface fun playerMode(on: Boolean) {
-            runOnUiThread {
-                requestedOrientation = if (on) ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE else ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
-                immersive(on)
-                if (on) window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON) else window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-                web.setBackgroundColor(if (on) Color.TRANSPARENT else Color.parseColor("#0B0C10"))
-            }
+            runOnUiThread { applyPlayerMode(on) }
         }
         /** Яркость окна 0..1 (жест на левой половине экрана); -1 — как в системе. */
         @JavascriptInterface fun brightness(v: Double) {

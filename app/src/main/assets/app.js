@@ -98,17 +98,17 @@ function seasonsOf(d) {
 
 /* ---------- данные пользователя ---------- */
 const brief = (it) => ({ id: it.id, type: it.type, name: it.name, origin_name: it.origin_name, poster: it.poster, year: it.year, kp_rating: it.kp_rating ?? it.kp, imdb_rating: it.imdb_rating ?? it.imdb, tmdb_rating:it.tmdb_rating, quality: it.quality });
-const goneMark = (k, id) => { S.gone = S.gone || {};const key=k+':'+id,items=k==='h'?S.history:k==='f'?S.favs:[],field=k==='h'?'ts':'at',times=(items||[]).filter(x=>String(x.id)===String(id)).map(x=>Number(x[field])||0);if(k==='h')for(const [progressKey,progress] of Object.entries(S.progress||{})){const base=progressKey.replace(/^(?:vk|rutube)~[^~]+~/,'');if(base===String(id)||base.startsWith(String(id)+':'))times.push(Number(progress?.ts)||0);}const latest=Math.max(0,...times);S.gone[key]=Math.max(Date.now(),latest+1,Number(S.gone[key]||0)+1); };
+const goneMark = (k, id) => { S.gone = S.gone || {};const key=k+':'+id,items=k==='h'?S.history:k==='f'?S.favs:[],field=k==='h'?'ts':'at',times=(items||[]).filter(x=>String(x.id)===String(id)).map(x=>Number(x[field])||0);if(k==='h')for(const [progressKey,progress] of Object.entries(S.progress||{})){const base=progressKey.replace(/^(?:vk|rutube|external)~[^~]+~/,'');if(base===String(id)||base.startsWith(String(id)+':'))times.push(Number(progress?.ts)||0);}const latest=Math.max(0,...times);S.gone[key]=Math.max(Date.now(),latest+1,Number(S.gone[key]||0)+1); };
 const isFav = (id) => S.favs.some((f) => String(f.id) === String(id));
 function toggleFav(it) {
   if (isFav(it.id)) { const at=Math.max(0,...S.favs.filter(f=>String(f.id)===String(it.id)).map(f=>Number(f.at)||0));S.favs = S.favs.filter((f) => String(f.id) !== String(it.id)); S.gone ||= {};S.gone['f:'+it.id]=Math.max(Date.now(),at+1,Number(S.gone['f:'+it.id]||0)+1); toast('Убрано из избранного'); }
   else { S.favs.unshift({ ...brief(it), at: Math.max(Date.now(),Number(S.gone?.['f:'+it.id]||0)+1) }); toast('Добавлено в избранное'); }
   save(); if(tab==='mine'&&typeof PG!=='undefined'&&PG.length)mobileLibraryDirty=true; return isFav(it.id);
 }
-function addHistory(it, season, episode) {
+function addHistory(it, season, episode, watch = {}) {
   const previous = Math.max(0, ...S.history.filter((h) => String(h.id) === String(it.id)).map((h) => Number(h.ts) || 0));
   S.history = S.history.filter((h) => String(h.id) !== String(it.id));
-  S.history.unshift({ ...brief(it), season, episode, ts: Math.max(Date.now(), previous + 1, Number(S.gone?.['h:'+it.id]||0)+1) });
+  S.history.unshift({ ...brief(it), season, episode, ...watch, ts: Math.max(Date.now(), previous + 1, Number(S.gone?.['h:'+it.id]||0)+1) });
   S.history = S.history.slice(0, 60);
   if (season) { const k = it.id + ':' + season; (S.seen[k] = S.seen[k] || []); if (!S.seen[k].includes(String(episode))) S.seen[k].push(String(episode)); }
   save();
@@ -119,7 +119,7 @@ function resumeInfo(id, season, episode) { const p = S.progress[progKey(id, seas
 const progressPct = (id, season, episode) => { const p = resumeInfo(id, season, episode); return p ? Math.min(100, Math.round((p.t / p.d) * 100)) : 0; };
 const isDone = (id, season, episode) => (S.done[id + ':' + season] || []).includes(String(episode));
 function markDone(key) {
-  const m = /^(.+):([^:]+):([^:]+)$/.exec(String(key).replace(/^(?:vk|rutube)~[^~]+~/,'')); if (!m) return;
+  const m = /^(.+):([^:]+):([^:]+)$/.exec(String(key).replace(/^(?:vk|rutube|external)~[^~]+~/,'')); if (!m) return;
   const k = m[1] + ':' + m[2], a = (S.done[k] = S.done[k] || []);
   if (!a.includes(m[3])) a.push(m[3]);
 }
@@ -151,8 +151,8 @@ function card(it, options = {}) {
   return `<button ${target} aria-label="${esc([name,it.year,type,r && 'оценка '+r].filter(Boolean).join(', '))}"><span class="pos" aria-hidden="true"><i>${ico('film')}</i>${poster(it)}${it.quality ? `<span class="tile-quality">${esc(it.quality)}</span>` : ''}</span><b>${esc(name)}</b><span class="m" aria-hidden="true">${it.year ? `<span>${esc(it.year)}</span>` : ''}${type ? `<span class="tile-type">${esc(type)}</span>` : ''}${r ? `<span class="tile-rating">${r}</span>` : ''}</span></button>`;
 }
 function contCard(h) {
-  const sourceId=h.source==='vk'?h.vkId:h.source==='rutube'?h.rutubeId:'', sourceProgress=sourceId?resumeInfo(mobileSourceProgressKey(h.source,sourceId,h.id,h.season,h.episode)):null;
-  const pct = (h.source==='vk'||h.source==='rutube') ? (sourceProgress ? Math.min(100,Math.round(sourceProgress.t/sourceProgress.d*100)) : 0) : h.season ? progressPct(h.id, h.season, h.episode) : progressPct(h.id);
+  const sourceId=h.source==='vk'?h.vkId:h.source==='rutube'?h.rutubeId:h.source==='external'?h.reserveId:'', sourceProgress=sourceId?resumeInfo(mobileSourceProgressKey(h.source,sourceId,h.id,h.season,h.episode)):null;
+  const pct = (h.source==='vk'||h.source==='rutube'||h.source==='external') ? (sourceProgress ? Math.min(100,Math.round(sourceProgress.t/sourceProgress.d*100)) : 0) : h.season ? progressPct(h.id, h.season, h.episode) : progressPct(h.id);
   const left = h.season ? `Сезон ${h.season} · Серия ${h.episode}` : [h.year, TYPES[h.type]].filter(Boolean).join(' · ');
   return `<button class="cw" data-id="${h.id}" data-play="1">${poster(h)}<span class="pl">${ico('play')}</span><div class="t"><b>${esc(h.name)}</b><span>${esc(left)}</span></div><div class="pb"><i style="width:${pct}%"></i></div></button>`;
 }
@@ -567,7 +567,7 @@ function renderSearch(t) {
 }
 
 /* ---------- библиотека ---------- */
-function mobileLibraryHistoryInfo(h){const sourceId=h.source==='vk'?h.vkId:h.source==='rutube'?h.rutubeId:'',p=(h.source==='vk'||h.source==='rutube')?(sourceId?resumeInfo(mobileSourceProgressKey(h.source,sourceId,h.id,h.season,h.episode)):null):resumeInfo(h.id,h.season,h.episode),source=h.source==='vk'?'VK Видео':h.source==='rutube'?'Rutube':String(h.id).startsWith('ao:')?'AnimeOn':'',parts=[h.season&&h.episode?h.season+' сезон · '+h.episode+' серия':'',source].filter(Boolean),pct=p?Math.max(0,Math.min(100,Math.round(p.t/p.d*100))):0;return parts.length||pct?`<div class="mobile-library-history">${parts.length?`<small>${esc(parts.join(' · '))}</small>`:''}${pct?`<div class="mobile-library-progress" aria-label="Просмотрено ${pct}%"><i style="width:${pct}%"></i></div>`:''}</div>`:'';}
+function mobileLibraryHistoryInfo(h){const sourceId=h.source==='vk'?h.vkId:h.source==='rutube'?h.rutubeId:h.source==='external'?h.reserveId:'',p=(h.source==='vk'||h.source==='rutube'||h.source==='external')?(sourceId?resumeInfo(mobileSourceProgressKey(h.source,sourceId,h.id,h.season,h.episode)):null):resumeInfo(h.id,h.season,h.episode),source=h.source==='vk'?'VK Видео':h.source==='rutube'?'Rutube':h.source==='external'?'AnimeOn · Резерв':String(h.id).startsWith('ao:')?'AnimeOn':'',parts=[h.season&&h.episode?h.season+' сезон · '+h.episode+' серия':'',source].filter(Boolean),pct=p?Math.max(0,Math.min(100,Math.round(p.t/p.d*100))):0;return parts.length||pct?`<div class="mobile-library-history">${parts.length?`<small>${esc(parts.join(' · '))}</small>`:''}${pct?`<div class="mobile-library-progress" aria-label="Просмотрено ${pct}%"><i style="width:${pct}%"></i></div>`:''}</div>`:'';}
 let mineTab = 'favs', mobileLibraryDirty = false;
 function mobileLibraryRefreshIfNeeded(){if(!mobileLibraryDirty||tab!=='mine')return;mobileLibraryDirty=false;const view=$('#view'),top=view?.scrollTop||0;renderTab();if(view)view.scrollTop=top;}
 function renderMine(t) {
