@@ -55,7 +55,7 @@ class NativePlayer(private val activity: Activity, private val root: FrameLayout
         return v
     }
 
-    /** json: { url, ua, referer, startMs, subs:[{url,name,lang}] } */
+    /** json: { url, ua, referer, startMs, live, subs:[{url,name,lang}] } */
     fun start(json: String) {
         val o = JSONObject(json)
         stopInternal()
@@ -111,7 +111,8 @@ class NativePlayer(private val activity: Activity, private val root: FrameLayout
         })
         ensureView().player = p
         view?.visibility = android.view.View.VISIBLE
-        p.setMediaItem(item, o.optLong("startMs", 0L))
+        if (o.optBoolean("live")) p.setMediaItem(item)
+        else p.setMediaItem(item, o.optLong("startMs", 0L))
         p.prepare(); p.playWhenReady = true
         player = p
         handler.removeCallbacks(ticker); handler.post(ticker)

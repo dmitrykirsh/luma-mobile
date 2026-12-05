@@ -6,30 +6,125 @@ const dList = (a) => (Array.isArray(a) && a.length ? a.join(', ') : '');
 const rateChip = (key, cls, val, title) => `<span class="rate ${cls}" title="${esc(title)}">${window.brandIcon ? window.brandIcon(key) : ''}<b>${val}</b></span>`;
 const SEC_CAT = { 1: 0, 2: 3, 3: 1, 4: 4, 5: 3, 6: 2, 7: 2 };   // тип записи -> индекс категории каталога
 
+const mobilePageSurface = () => PG.at(-1) || $('#app');
 function pushPage() {
-  const el = document.createElement('section'); el.className = 'pg';
+  const parent = mobilePageSurface();
+  const el = document.createElement('section'); el.className = 'pg'; el.tabIndex = -1;
+  if (parent.contains(document.activeElement)) el._opener = document.activeElement;
+  parent.inert = true;
   $('#pages').appendChild(el); PG.push(el); document.body.classList.add('pgs');
+  el.focus({ preventScroll: true });
   return el;
 }
 function popPage() {
   const el = PG.pop(); if (!el) return false;
+  el.inert = true;
+  const parent = mobilePageSurface();
+  parent.inert = false;
   if (el._onClose) { try { el._onClose(); } catch {} }
   el.classList.add('out'); setTimeout(() => el.remove(), 260);
   if (!PG.length) { document.body.classList.remove('pgs'); if(typeof mobileLibraryRefreshIfNeeded==='function')mobileLibraryRefreshIfNeeded(); }
+  if (parent.contains(el._opener)) el._opener.focus({ preventScroll: true });
+  else if (PG.length) parent.focus({ preventScroll: true });
   return true;
 }
-const backBtn = () => `<button class="ib dback" data-back="1">${ico('back')}</button>`;
+const backBtn = () => `<button type="button" class="ib dback" data-back="1" aria-label="Назад">${ico('back')}</button>`;
 document.addEventListener('click', (e) => { if (e.target.closest('[data-back]')) popPage(); });
 const alivePg = (el) => PG.includes(el);
 
+function mobileDetailHeader(item,{type,original,meta,rates,genres}) {
+  const titleKey = value => String(value || '').toLocaleLowerCase('ru').normalize('NFKC').replace(/[^\p{L}\p{N}]+/gu,'');
+  const facts = meta.filter(Boolean);
+  const alternate = titleKey(original) !== titleKey(item.name) ? original : '';
+  return `<header class="dh mobile-detail-header"><div class="mobile-detail-cover" aria-hidden="true"></div>
+    <div class="meta">${type ? `<div class="ty">${esc(type)}</div>` : ''}
+      <h1 id="dTitle">${esc(item.name)}</h1>${alternate ? `<div class="orig">${esc(alternate)}</div>` : ''}
+      ${facts.length ? `<div class="mobile-detail-meta">${facts.map(x => `<span>${esc(x)}</span>`).join('')}</div>` : ''}</div>
+    <div class="rates" id="dRates" role="group" aria-label="Оценки">${rates}</div>
+    ${genres ? `<div class="genres" aria-label="Жанры">${genres}</div>` : ''}</header>`;
+}
+function mobileDetailTmdbCover(path) {
+  return typeof path === 'string' && /^\/[\w.-]+\.(?:jpe?g|png|webp)$/i.test(path) ? TMI(path,'w1280') : '';
+}
+function mobileDetailCoverUrl(url) {
+  if (typeof url !== 'string' || !/^(?:https:)?\/\//i.test(url)) return '';
+  try { return new URL(url.startsWith('//') ? 'https:' + url : url).href; } catch { return ''; }
+}
+function mobileDetailSetCover(pg,candidates,preloaded) {
+  const frame = $('.mobile-detail-cover',pg);
+  const urls = [...new Set(candidates.map(mobileDetailCoverUrl).filter(Boolean))];
+  const key = urls.join('|');
+  if (!frame || frame.dataset.coverKey === key) return;
+  frame.dataset.coverKey = key;
+  if (urls.length) frame.dataset.coverPending = '';
+  const current = () => alivePg(pg) && frame.dataset.coverKey === key;
+  const show = image => {
+    image.alt = '';
+    frame.replaceChildren(image);
+    delete frame.dataset.coverPending;
+  };
+  const next = index => {
+    if (!current()) return;
+    const src = urls[index];
+    if (!src) { delete frame.dataset.coverPending; return; }
+    if (frame.firstElementChild?.src === src) { delete frame.dataset.coverPending; return; }
+    if (preloaded?.src === src && preloaded.naturalWidth > preloaded.naturalHeight) { show(preloaded); return; }
+    const image = new Image();
+    image.decoding = 'async';
+    const timer = setTimeout(() => loaded(false),3500);
+    function loaded(ok) {
+      clearTimeout(timer);
+      image.onload = image.onerror = null;
+      if (!current()) return;
+      if (ok && image.naturalWidth > image.naturalHeight) show(image);
+      else next(index+1);
+    }
+    image.onload = () => loaded(true);
+    image.onerror = () => loaded(false);
+    image.src = src;
+  };
+  next(0);
+}
+function mobileLumaCoverUrls(d,T) {
+  const landscape = T?.record || d._tmdb ? [T?.backdrop,d._tmdb?.backdrop_path,...(T?.shots || []).slice(0,2)].map(mobileDetailTmdbCover) : [];
+  return [...landscape,d.backdrop_url,d.backdrop,d.background,d.info?.backdrop_url,d.info?.backdrop,d.info?.background].map(mobileDetailCoverUrl).filter(Boolean);
+}
+function mobileDetailSetLogo(pg,img,language) {
+  const heading = $('#dTitle',pg);
+  if (!heading || (language !== 'ru' && /[а-яё]/i.test(heading.textContent) && heading.nextElementSibling?.classList.contains('orig'))) return;
+  heading.replaceChildren(img.cloneNode());
+  heading.classList.add('has-logo');
+}
+function mobileDetailActionLabel(title,hint = '') {
+  return `${ico('play')}<span class="mobile-detail-action-label"><span>${esc(title)}</span>${hint ? `<small>${esc(hint)}</small>` : ''}</span>`;
+}
+function mobileDetailProviderBar(anime = false) {
+  const data = anime ? 'data-ao-source' : 'data-mobile-source';
+  return `<div class="mobile-source-bar mobile-detail-providers${anime?' ao-source-bar':''}" role="group" aria-label="Другие источники"><button ${data}="rutube"><img src="platforms/rutube-icon.svg" alt="">Rutube</button><button ${data}="vk"><img src="platforms/vk-video.svg" alt="">VK Видео</button></div>`;
+}
+
+function mobileDetailSources(d,seasons,season,episode) {
+  const sheet = openSheet(`<h3>${episode ? `Сезон ${esc(season)} · серия ${esc(episode)}` : 'Источники просмотра'}</h3><div class="mobile-source-bar"><button data-pick-provider="rutube"><img src="platforms/rutube-icon.svg" alt="">Rutube</button><button data-pick-provider="vk"><img src="platforms/vk-video.svg" alt="">VK Видео</button></div>`);
+  $$('[data-pick-provider]',sheet).forEach(button => button.onclick = () => {
+    closeSheet();
+    openMobileSource(button.dataset.pickProvider,d,season,episode,seasons);
+  });
+}
+function mobilePlayDetail(d,seasons,season,episode,history,fromStart = false) {
+  const provider = history?.source, id = provider === 'vk' ? history.vkId : provider === 'rutube' ? history.rutubeId : '';
+  if (id) return playMobileSource(provider,d,season,episode,{id,title:d.name},{fromStart});
+  if (provider === 'vk' || provider === 'rutube') return openMobileSource(provider,d,season,episode,seasons);
+  if (!mobileLumaPlayable(d,season,episode)) return mobileDetailSources(d,seasons,season,episode);
+  return playItem(d,seasons,season,episode,{fromStart});
+}
+
 /* ---------- страница фильма ---------- */
 const preImg = (u) => new Promise((res) => { if (!u) return res(null); const i = new Image(); i.onload = () => res(i); i.onerror = () => res(null); i.src = u; });
-/** Кадр, логотип, постер и оценки грузятся заранее: страница открывается сразу готовой, но не дольше таймаута. */
+/** Обложка, логотип и оценки загружаются заранее, пока открывается страница. */
 async function detailsPrefetch(d) {
-  const poster = preImg(d.poster);
   const T = await tmFind(d).catch(() => null);
-  if (!T) { await poster; return null; }
-  const [, bd, logo, lb, om] = await Promise.all([poster, preImg(T.backdrop ? TMI(T.backdrop, 'w1280') : ''), preImg(T.logo ? TMI(T.logo, 'w500') : ''),
+  if (!T) return null;
+  const [cover, logo, lb, om] = await Promise.all([preImg(mobileLumaCoverUrls(d,T).find(Boolean)), preImg(T.logo ? TMI(T.logo, 'w500') : ''),
     T.kind === 'movie' ? lbRating(T.tmdb).catch(() => null) : null, omdbRatings(T.imdb).catch(() => null)]);
   let rates = '';
   if (T.vote) rates += rateChip('tmdb', rateCls(T.vote), T.vote.toFixed(1), 'TMDB');
@@ -37,10 +132,12 @@ async function detailsPrefetch(d) {
   if (om && om.rt) rates += rateChip('rt', om.rt >= 60 ? 'hi' : 'lo', om.rt + '%', 'Rotten Tomatoes');
   if (om && om.mc) rates += rateChip('mc', om.mc >= 61 ? 'hi' : om.mc >= 40 ? 'mid' : 'lo', om.mc, 'Metacritic');
   if (logo) { logo.className = 'logo-img'; logo.alt = d.name; }
-  return { T, logo, rates };
+  return { T, cover, logo, rates };
 }
 async function openDetails(id, opts = {}, existingPg = null) {
+  if (String(id).startsWith('ao:')) return openAoMobileDetails(String(id).slice(3),opts,existingPg);
   const pg = existingPg || pushPage();
+  pg.classList.add('mobile-title-page');
   pg.innerHTML = backBtn() + '<div class="spin" style="margin-top:40vh"></div>';
   let d;
   try { d = await info(id); if (!d || typeof d !== 'object' || Array.isArray(d) || d.id == null) { cache.delete('/info/' + id); throw new Error('BAD_DETAILS'); } } catch { if (alivePg(pg)) { pg.innerHTML = backBtn() + '<div class="empty" style="padding-top:35vh"><h3>Не удалось открыть страницу</h3><p>Проверьте подключение и попробуйте ещё раз.</p><button class="btn" data-details-retry>Повторить</button></div>'; pg.querySelector('[data-details-retry]').onclick = () => openDetails(id, opts, pg); } return; }
@@ -52,11 +149,13 @@ async function openDetails(id, opts = {}, existingPg = null) {
   const people = d.people || {};
   const X = { d, inf, seasons, serial, cur: null, tab: '', T: null, trailers: null, shots: [], recsP: null, pg };
   const lastEp = () => { const h = S.history.find((x) => String(x.id) === String(d.id)); return h && h.season ? h : null; };
-  X.cur = (lastEp() && lastEp().season) || (seasons[0] && seasons[0].season);
+  X.cur = seasons.find(s => String(s.season) === String(lastEp()?.season))?.season || seasons[0]?.season;
   pg._x = X;
   if (pre && pre.T) { X.T = pre.T; X.shots = pre.T.shots || []; X.logoImg = pre.logo; X.rates = pre.rates; X.pre = true; }
-  const tabs = [['about', 'О фильме']];
+  const tabs = [['about', d.type === 4 ? 'О шоу' : d.kind === 'tv' || serial ? 'О сериале' : 'О фильме']];
   if (serial) tabs.push(['eps', 'Серии']);
+  const franchiseLabel = mobileContinuityLabel(d._tmdb);
+  if (franchiseLabel) tabs.push(['filmSeries',franchiseLabel]);
   tabs.push(['trailers', 'Трейлеры']);
   if ((people.actors || []).length || (people.directors || []).length) tabs.push(['cast', 'Актёры']);
   if (X.shots.length > 1) tabs.push(['shots', 'Кадры']);
@@ -65,40 +164,56 @@ async function openDetails(id, opts = {}, existingPg = null) {
   const kp = Number(d.kp_rating) || 0, im = Number(d.imdb_rating) || 0;
   X.paintHead = () => {
     const h = serial ? lastEp() : S.history.find(x=>String(x.id)===String(d.id)),sourceId=h?.source==='vk'?h.vkId:h?.source==='rutube'?h.rutubeId:'',rsm=(h?.source==='vk'||h?.source==='rutube')?(sourceId?resumeInfo(mobileSourceProgressKey(h.source,sourceId,d.id,h.season,h.episode)):null):serial?(h?resumeInfo(d.id,h.season,h.episode):null):resumeInfo(d.id);
-    const label = (rsm || (serial && h)) ? 'Продолжить' + (serial && h ? ` · ${h.season}×${h.episode}` : '') + (rsm ? ' · ' + fmtTime(rsm.t) : '') : 'Смотреть';
-    const bd = X.T && X.T.backdrop ? TMI(X.T.backdrop, 'w1280') : (d.poster || '');
+    const sn = serial ? (seasons.find(s => String(s.season) === String(h?.season)) || seasons[0]).season : null;
+    const episodes = serial ? seasons.find(s => s.season === sn).episodes : [];
+    const ep = episodes.find(e => String(e) === String(h?.episode)) || episodes[0];
+    const available = sourceId || mobileLumaPlayable(d,sn,ep);
+    const label = available && (rsm || (serial && h)) ? 'Продолжить' : 'Смотреть';
+    const hint = available ? [serial && h && ep ? `Сезон ${sn} · серия ${ep}` : '',rsm ? fmtTime(rsm.t) : ''].filter(Boolean).join(' · ') : '';
+    const cover = $('.mobile-detail-cover',pg);
     pg.querySelector('.dh')?.remove(); pg.querySelector('.da')?.remove(); pg.querySelector('.mobile-source-bar')?.remove();
-    pg.insertAdjacentHTML('afterbegin', `<div class="dh"><div class="bgp ${X.T && X.T.backdrop ? 'bd' : ''}" style="background-image:url('${esc(bd)}')"></div>
-      <div class="in"><div class="poster">${poster(d)}</div><div class="meta"><div class="ty">${esc(TYPES[d.type] || '')}${inf.age ? ' · ' + esc(inf.age) + '+' : ''}</div><h1 id="dTitle">${esc(d.name)}</h1><div class="orig">${esc(d.origin_name || inf.name_eng || '')}</div>
-        <div class="tags">${[d.year && `<span>${d.year}</span>`, inf.time && `<span>${esc(inf.time)}</span>`, serial && `<span>${seasons.length} сез.</span>`, ...(inf.country || []).slice(0, 2).map((c) => `<span>${esc(c)}</span>`), d.quality && `<span>${esc(d.quality)}</span>`].filter(Boolean).join('')}</div></div></div>
-      <div class="rates" id="dRates">${kp ? rateChip('kp', rateCls(kp), kp.toFixed(1), 'Кинопоиск') : ''}${im ? rateChip('imdb', rateCls(im), im.toFixed(1), 'IMDb') : ''}</div>
-      <div class="genres">${(inf.genre || []).map((g) => `<button class="gchip" data-genre="${esc(g)}">${esc(g)}</button>`).join('')}</div></div>
-      <div class="da"><button class="btn primary" id="dplay">${ico('play')} ${esc(label)}</button>${rsm ? `<button class="ib" id="dstart" title="С начала">${ico('restart')}</button>` : ''}<button class="ib ${isFav(d.id) ? 'on' : ''}" id="dfav" aria-label="${isFav(d.id) ? 'Убрать из избранного' : 'Добавить в избранное'}" aria-pressed="${isFav(d.id)}">${ico('heart')}</button></div><div class="mobile-source-bar"><span>Другие источники</span><button data-mobile-source="rutube"><img src="platforms/rutube-icon.svg" alt="">Rutube</button><button data-mobile-source="vk"><img src="platforms/vk-video.svg" alt="">VK Видео</button></div>`);
-    $('#dplay', pg).onclick = () => { const hh=serial?lastEp():S.history.find(x=>String(x.id)===String(d.id)),sourceId=hh?.source==='vk'?hh.vkId:hh?.source==='rutube'?hh.rutubeId:'';const sn=serial?(hh?.season||seasons[0].season):null,ep=serial?(hh?.episode||seasons[0].episodes[0]):null;if(sourceId)playMobileSource(hh.source,d,sn,ep,{id:sourceId,title:d.name});else if(hh?.source==='vk'||hh?.source==='rutube')openMobileSource(hh.source,d,sn,ep,seasons);else if(serial)playItem(d,seasons,sn,ep);else playItem(d,seasons); };
-    $('#dstart', pg)?.addEventListener('click', () => {const hh=serial?lastEp():S.history.find(x=>String(x.id)===String(d.id)),sourceId=hh?.source==='vk'?hh.vkId:hh?.source==='rutube'?hh.rutubeId:'',sn=serial?(hh?.season||seasons[0].season):null,ep=serial?(hh?.episode||seasons[0].episodes[0]):null;if(sourceId)playMobileSource(hh.source,d,sn,ep,{id:sourceId,title:d.name},{fromStart:true});else if(serial)playItem(d,seasons,sn,ep,{fromStart:true});else playItem(d,seasons,undefined,undefined,{fromStart:true});});
+    const rates = (kp ? rateChip('kp',rateCls(kp),kp.toFixed(1),'Кинопоиск') : '') + (im ? rateChip('imdb',rateCls(im),im.toFixed(1),'IMDb') : '') + (X.rates || '');
+    const genres = (inf.genre || []).map(g => `<button class="gchip" data-genre="${esc(g)}">${esc(g)}</button>`).join('');
+    const title = mobileDetailHeader(d,{type:[TYPES[d.type],inf.age ? inf.age + '+' : ''].filter(Boolean).join(' · '),original:d.origin_name || inf.name_eng,meta:[d.year,inf.time,serial ? `${seasons.length} сез.` : '',...(inf.country || []).slice(0,2),d.quality],rates,genres});
+    pg.insertAdjacentHTML('afterbegin',title + `<div class="da"><button class="btn primary" id="dplay">${mobileDetailActionLabel(label,hint)}</button>${rsm ? `<button class="ib" id="dstart" aria-label="С начала">${ico('restart')}</button>` : ''}<button class="ib ${isFav(d.id) ? 'on' : ''}" id="dfav" aria-label="${isFav(d.id) ? 'Убрать из избранного' : 'Добавить в избранное'}" aria-pressed="${isFav(d.id)}">${ico('heart')}</button></div>` + mobileDetailProviderBar());
+    if (cover) $('.mobile-detail-cover',pg).replaceWith(cover);
+    mobileDetailSetCover(pg,mobileLumaCoverUrls(d,X.T),pre?.cover);
+    $('#dplay',pg).onclick = () => mobilePlayDetail(d,seasons,sn,ep,h);
+    $('#dstart',pg)?.addEventListener('click',() => mobilePlayDetail(d,seasons,sn,ep,h,true));
     $('#dfav', pg).onclick = () => { const button = $('#dfav', pg), on = toggleFav(d); button.classList.toggle('on', on); button.setAttribute('aria-pressed', String(on)); button.setAttribute('aria-label', on ? 'Убрать из избранного' : 'Добавить в избранное'); };
-    $$('.mobile-source-bar [data-mobile-source]',pg).forEach(b=>b.onclick=()=>{const hh=lastEp(),season=serial?(hh?.season||seasons[0].season):null,episode=serial?(hh?.episode||seasons[0].episodes[0]):null;openMobileSource(b.dataset.mobileSource,d,season,episode,seasons);});
-    $$('[data-genre]', pg).forEach((b) => (b.onclick = () => { catState.cat = SEC_CAT[d.type] ?? 0; catState.genre = b.dataset.genre; catState.sort = 0; while (PG.length) popPage(); switchTab('cat', true); }));
-    if (X.rates) $('#dRates', pg).insertAdjacentHTML('beforeend', X.rates);
-    if (X.logoImg) { const t = $('#dTitle', pg); t.textContent = ''; t.appendChild(X.logoImg.cloneNode()); t.classList.add('has-logo'); }
+    $$('.mobile-source-bar [data-mobile-source]',pg).forEach(b => b.onclick = () => openMobileSource(b.dataset.mobileSource,d,sn,ep,seasons));
+    $$('[data-genre]',pg).forEach(b => b.onclick = () => { const cat = SEC_CAT[d.type] ?? 0; mobileSetCatalog(cat,cat === 2 && d._tmdb ? 'tmdb' : catState.source); catState.genre = b.dataset.genre; catState.sort = 0; while (PG.length) popPage(); switchTab('cat',true); });
+    if (X.logoImg) mobileDetailSetLogo(pg,X.logoImg,d._tmdb?.images?.logos?.find(l => l.file_path === X.T?.logo)?.iso_639_1);
   };
   pg.innerHTML = backBtn() + '<div class="dtabs" id="dTabs"></div><div id="dPanel" class="dpanel"></div>';
   X.paintHead();
-  $('#dTabs', pg).innerHTML = tabs.map(([k, l]) => `<button class="chip" data-dtab="${k}">${l}</button>`).join('');
+  $('#dTabs', pg).innerHTML = tabs.map(([k, l]) => `<button class="chip" data-dtab="${k}" aria-pressed="false">${l}</button>`).join('');
   $('#dTabs', pg).onclick = (e) => { const b = e.target.closest('[data-dtab]'); if (b) selectTab(X, b.dataset.dtab); };
   selectTab(X, serial && lastEp() ? 'eps' : 'about');
   detailsEnhance(X);
+  if (d._tmdb) mobileExactLumaSource(d).then(source => {
+    if (!source || !alivePg(pg)) return;
+    d.iframe_uri = source.iframe_uri;
+    d._lumaEpisodes = source.episodes;
+    const y = pg.scrollTop;
+    X.paintHead();
+    pg.scrollTop = y;
+  }).catch(() => {});
   X.refresh = () => { const y = pg.scrollTop; X.paintHead(); const tab = X.tab; X.tab = ''; selectTab(X, tab); pg.scrollTop = y; };
   if (opts.autoplay) $('#dplay', pg).click();
 }
 function selectTab(X, k) {
   if (X.tab === k) return;
   X.tab = k;
-  $$('#dTabs .chip', X.pg).forEach((b) => b.classList.toggle('on', b.dataset.dtab === k));
+  $$('#dTabs .chip', X.pg).forEach(b => { const on = b.dataset.dtab === k; b.classList.toggle('on',on); b.setAttribute('aria-pressed',String(on)); });
   const p = $('#dPanel', X.pg); if (!p) return;
   (PANELS[k] || PANELS.about)(p, X);
 }
 const dFact = (k, v) => (v ? `<b>${esc(k)}</b><span>${esc(v)}</span>` : '');
+function mobileContinuityLabel(record) {
+  if (record?.seasons?.some(s => s.season_number > 0 && s.episode_count > 0)) return 'Сезоны и части';
+  return record?.belongs_to_collection?.id || record?.external_ids?.wikidata_id ? 'Другие части' : '';
+}
 const PANELS = {
   about(p, X) {
     const { inf } = X;
@@ -114,7 +229,10 @@ const PANELS = {
       <div class="eps mobile-episode-grid">${visible.map((e) => { const dn = isDone(d.id, sObj.season, e), pct = dn ? 0 : mobileEpisodeProgressPct(d.id, sObj.season, e); return `<button class="ep mobile-episode ${dn ? 'done' : ''} ${h && h.season == sObj.season && h.episode == e ? 'cur' : ''}" data-e="${esc(e)}"><span class="mobile-episode-art"><span class="mobile-episode-play">▶</span>${pct ? `<i style="width:${pct}%"></i>` : ''}</span><span class="mobile-episode-copy"><b>Серия ${esc(e)}</b><small>${dn?'Просмотрено':h && h.season == sObj.season && h.episode == e?'Продолжить':'Смотреть'}</small></span></button>`; }).join('')}</div>${sObj.episodes.length>12?`<button class="ao-episodes-more" data-e-expand aria-expanded="${expanded}">${expanded?'Свернуть серии':'Все серии · '+sObj.episodes.length} <span>${expanded?'↑':'↓'}</span></button>`:''}`;
     $('[data-e-expand]',p)?.addEventListener('click',()=>{X.expandedSeason=expanded?'':String(sObj.season);X.tab='';selectTab(X,'eps');if(expanded)p.scrollIntoView({block:'start'});});
     $$('.chips [data-s]', p).forEach((b) => (b.onclick = () => { X.cur = b.dataset.s; X.expandedSeason=''; X.tab = ''; selectTab(X, 'eps'); }));
-    $$('.ep', p).forEach((b) => (b.onclick = () => {const h=S.history.find(x=>String(x.id)===String(d.id)&&String(x.season)===String(sObj.season)&&String(x.episode)===String(b.dataset.e)),id=h?.source==='vk'?h.vkId:h?.source==='rutube'?h.rutubeId:'';if(id)playMobileSource(h.source,d,sObj.season,b.dataset.e,{id,title:d.name});else playItem(d,seasons,sObj.season,b.dataset.e);}));
+    $$('.ep',p).forEach(b => b.onclick = () => {
+      const h = S.history.find(x => String(x.id) === String(d.id) && String(x.season) === String(sObj.season) && String(x.episode) === b.dataset.e);
+      mobilePlayDetail(d,seasons,sObj.season,b.dataset.e,h);
+    });
     const season=String(sObj.season);(async()=>{const match=X.T||await tmFind(d);if(!alivePg(X.pg)||X.tab!=='eps'||X.episodeRender!==generation||String(X.cur)!==season||!match||match.kind!=='tv')return;const data=await tmdb('/tv/'+encodeURIComponent(match.tmdb)+'/season/'+encodeURIComponent(season));if(!alivePg(X.pg)||X.tab!=='eps'||X.episodeRender!==generation||String(X.cur)!==season)return;const rows=new Map((data.episodes||[]).map(x=>[String(x.episode_number),x]));$$('.mobile-episode',p).forEach(b=>{const ep=rows.get(String(b.dataset.e));if(!ep)return;const imgPath=ep.still_path;if(imgPath){const img=document.createElement('img');img.loading='lazy';img.alt='';img.onerror=()=>img.remove();img.src=TMI(imgPath,'w500');$('.mobile-episode-art',b).prepend(img);}if(ep.name&&!/^серия\s*\d+$/i.test(ep.name))$('.mobile-episode-copy small',b).textContent=ep.name;});})().catch(()=>{});
   },
   async trailers(p, X) {
@@ -129,9 +247,32 @@ const PANELS = {
   },
   cast(p, X) {
     const people = X.d.people || {};
-    const row = (title, arr, role) => (arr && arr.length ? `<h3 class="ph3">${title}</h3><div class="people">${arr.map((x) => `<button class="person" data-pid="${x.id}"><div class="pha">${x.avatar_url ? `<img loading="lazy" src="${esc(x.avatar_url)}" alt="" onerror="this.remove()">` : ''}<span>${esc([...(x.name || '?')][0])}</span></div><b>${esc(x.name)}</b>${role && x.role ? `<small>${esc(x.role)}</small>` : ''}</button>`).join('')}</div>` : '');
-    p.innerHTML = row('Режиссёры', people.directors) + row('В ролях', people.actors, true) + '<div style="height:60px"></div>';
-    $$('.person', p).forEach((b) => (b.onclick = () => openPerson({ lift: b.dataset.pid })));
+    const row = (title,arr,layout) => arr?.length ? `<h3 class="ph3">${title}</h3><div class="people ${layout}">${arr.map(x => {
+      const role = x.role || (Array.isArray(x.characters) ? x.characters.join(', ') : '');
+      return `<button class="person" ${x.tmdb ? 'data-tmdb-person' : 'data-pid'}="${esc(x.id)}"><div class="pha">${x.avatar_url ? `<img loading="lazy" src="${esc(x.avatar_url)}" alt="" onerror="this.remove()">` : ''}<span>${esc([...(x.name || '?')][0])}</span></div><b>${esc(x.name)}</b>${role ? `<small>${esc(role)}</small>` : ''}</button>`;
+    }).join('')}</div>` : '';
+    p.innerHTML = row('Режиссёры',people.directors,'mobile-directors') + row('Актёры',people.actors,'mobile-cast-grid');
+    $$('.person',p).forEach(b => b.onclick = () => openPerson(b.dataset.tmdbPerson ? {tmdb:b.dataset.tmdbPerson} : {lift:b.dataset.pid}));
+  },
+  async filmSeries(p,X) {
+    const {d,pg} = X, detail = X.T?.record || (d._tmdb && {...d._tmdb,media_type:d.kind});
+    if (!detail) return;
+    const seasons = (detail.seasons || []).filter(s => s.season_number > 0 && s.episode_count > 0).sort((a,b) => a.season_number-b.season_number);
+    p.innerHTML = (seasons.length ? `<h3 class="ph3">Сезоны</h3><div class="chips">${seasons.map(s => `<button class="chip" data-series-season="${esc(s.season_number)}" ${X.seasons.some(x => Number(x.season) === s.season_number) ? '' : 'disabled'}>Сезон ${esc(s.season_number)} · ${esc(s.episode_count)} сер.</button>`).join('')}</div>` : '') + '<div data-film-continuity><div class="spin"></div></div>';
+    $$('[data-series-season]',p).forEach(b => b.onclick = () => { X.cur = b.dataset.seriesSeason; selectTab(X,'eps'); });
+    const host = $('[data-film-continuity]',p);
+    try {
+      const result = await (X.continuity ||= window.lumaContinuity.load(detail,tmdb,tmdbCard));
+      if (!alivePg(pg) || X.tab !== 'filmSeries' || !host.isConnected) return;
+      const current = 'tmdb:' + detail.media_type + ':' + detail.id;
+      const row = (title,items,numbered = false,groupLabel = '') => items?.length ? `<h3 class="ph3 mobile-continuity-heading">${esc(title)}${groupLabel ? `<span class="mobile-continuity-label">${esc(groupLabel)}</span>` : ''}</h3><div class="row mobile-film-order">${items.map((entry,i) => {
+        const item = entry.item || entry;
+        const labels = {prequel:'Приквел',sequel:'Продолжение',original:'Оригинал',universe:'Та же вселенная',franchise:'Та же франшиза'};
+        const label = [numbered ? String(i+1) : '',item.id === current ? 'Вы здесь' : labels[entry.relation]].filter(Boolean).join(' · ');
+        return `<div>${label ? `<small>${esc(label)}</small>` : ''}${card(item)}</div>`;
+      }).join('')}</div>` : '';
+      host.innerHTML = row(result.core?.name || 'Порядок просмотра',result.core?.items,true,result.core?.label) + (result.groups || []).map(group => row(group.name,group.items,true,group.label)).join('') + row('Связанные работы',result.related) || (seasons.length ? '' : '<div class="empty"><h3>Подтверждённых частей пока нет</h3></div>');
+    } catch { X.continuity = null; if (alivePg(pg) && X.tab === 'filmSeries' && host.isConnected) { host.innerHTML = '<div class="empty"><h3>Не удалось загрузить части</h3><button class="btn" data-film-series-retry>Повторить</button></div>'; $('[data-film-series-retry]',host).onclick = () => PANELS.filmSeries(p,X); } }
   },
   async shots(p, X) {
     p.innerHTML = `<div class="shots">${X.shots.map((b, i) => `<button class="shot" data-i="${i}"><img loading="lazy" src="${esc(TMI(b, 'w780'))}" alt=""></button>`).join('')}</div><div style="height:60px"></div>`;
@@ -145,7 +286,8 @@ const PANELS = {
     const recs = await (X.recsP || Promise.resolve(null));
     if (!alivePg(X.pg) || X.tab !== 'more') return;
     const w = $('#simWrap', p); if (!w) return;
-    if (recs && recs.length >= 6) { w.innerHTML = `<h3 class="ph3">Рекомендуют зрители</h3><div class="row">${recs.map(card).join('')}</div>`; return; }
+    if (recs?.length) { w.innerHTML = `<h3 class="ph3">Рекомендуют зрители</h3><div class="row">${recs.map(card).join('')}</div>`; return; }
+    if (d._tmdb) { w.innerHTML = '<div class="empty"><h3>Похожих работ в TMDB пока нет</h3></div>'; return; }
     // рекомендаций TMDB мало: подбираем по жанрам, рейтингу и году
     const cats = { 1: 'films', 2: 'cartoons', 3: 'series', 4: 'tvshows', 5: 'cartoon_series', 6: 'anime_films', 7: 'anime_series' }[d.type] || 'films';
     const gens = (inf.genre || []).slice(0, 3).map((g) => g[0].toUpperCase() + g.slice(1));
@@ -172,11 +314,12 @@ async function detailsEnhance(X) {
   const had = X.pre;
   X.T = T; X.shots = T.shots || [];
   if (!X.inf.description && T.overview) { X.inf.description = T.overview; if (X.tab === 'about') { X.tab = ''; selectTab(X, 'about'); } }
-  if (!had && T.backdrop) { const im = new Image(); im.onload = () => { if (alivePg(pg)) X.paintHead(); }; im.src = TMI(T.backdrop, 'w1280'); }
-  if (!had && T.logo) { const img = new Image(); img.className = 'logo-img'; img.alt = d.name; img.onload = () => { X.logoImg = img; if (alivePg(pg)) { const t = $('#dTitle', pg); if (t) { t.textContent = ''; t.appendChild(img.cloneNode()); t.classList.add('has-logo'); } } }; img.src = TMI(T.logo, 'w500'); }
-  if (X.shots.length > 1 && !$('[data-dtab=shots]', pg)) { $('[data-dtab=more]', pg)?.insertAdjacentHTML('beforebegin', '<button class="chip" data-dtab="shots">Кадры</button>'); X.tabs.splice(X.tabs.length - 1, 0, ['shots', 'Кадры']); }
-  X.recsP = (async () => { const out = []; let i = 0; const rc = T.recs || []; await Promise.all(Array.from({ length: 4 }, async () => { while (i < rc.length) { const x = rc[i++]; const m = await tmMatchCached(x, T.kind).catch(() => null); if (m && m.id !== d.id) out.push({ m, o: i }); } })); return out.sort((a, b) => a.o - b.o).map((x) => x.m); })();
-  if (had) { X.recsP = X.recsP || null; }
+  if (!had) mobileDetailSetCover(pg,mobileLumaCoverUrls(d,T));
+  if (!had && T.logo) { const img = new Image(); img.className = 'logo-img'; img.alt = d.name; img.onload = () => { X.logoImg = img; if (alivePg(pg)) mobileDetailSetLogo(pg,img,d._tmdb?.images?.logos?.find(l => l.file_path === T.logo)?.iso_639_1); }; img.src = TMI(T.logo, 'w500'); }
+  if (X.shots.length > 1 && !$('[data-dtab=shots]', pg)) { $('[data-dtab=more]', pg)?.insertAdjacentHTML('beforebegin', '<button class="chip" data-dtab="shots" aria-pressed="false">Кадры</button>'); X.tabs.splice(X.tabs.length - 1, 0, ['shots', 'Кадры']); }
+  X.recsP = Promise.resolve((T.recs || []).filter(x => x.poster_path).map(x => tmdbCard(x,T.kind)).filter(x => x && x.tmdbId !== T.tmdb));
+  const franchise = mobileContinuityLabel(T.record);
+  if (franchise && !$('[data-dtab=filmSeries]',pg)) $('[data-dtab=more]',pg)?.insertAdjacentHTML('beforebegin',`<button class="chip" data-dtab="filmSeries" aria-pressed="false">${franchise}</button>`);
   const add = (html) => { X.rates = (X.rates || '') + html; if (alivePg(pg)) $('#dRates', pg)?.insertAdjacentHTML('beforeend', html); };
   if (!had && T.vote) add(rateChip('tmdb', rateCls(T.vote), T.vote.toFixed(1), 'TMDB'));
   if (!had && T.kind === 'movie') lbRating(T.tmdb).then((o) => { if (o) add(rateChip('lb', rateCls(o.value * 2), o.value.toFixed(1), 'Letterboxd')); }).catch(() => {});
@@ -186,12 +329,131 @@ async function detailsEnhance(X) {
 }
 
 /* ---------- трейлеры и кадры ---------- */
-let mobileYoutubePage=null;
-function openMobileYoutube(id){if(!/^[\w-]{11}$/.test(String(id||'')))return;const pg=pushPage();mobileYoutubePage={pg,id};pg.innerHTML=`${backBtn()}<div class="mobile-youtube"><span>YOUTUBE · В LUMA</span><h1>Просмотр видео</h1><div class="mobile-youtube-player"><div class="mobile-youtube-message">Подключаем видео…</div></div><button class="btn" data-youtube-external>Открыть в YouTube ↗</button></div>`;pg.querySelector('[data-youtube-external]').onclick=()=>{popPage();NATIVE?.openYoutube(id);};pg._onClose=()=>{pg.querySelector('.mobile-youtube-player iframe')?.remove();if(mobileYoutubePage?.pg===pg)mobileYoutubePage=null;NATIVE?.clearYoutubeEmbed?.();};if(NATIVE?.prepareYoutubeEmbed)NATIVE.prepareYoutubeEmbed(id);else window.lumaMobileYoutubeReady(id,false);}
-window.lumaMobileYoutubeReady=(id,ok)=>{const current=mobileYoutubePage;if(!current||current.id!==id||!alivePg(current.pg))return;const host=current.pg.querySelector('.mobile-youtube-player');if(!host)return;if(!ok){host.innerHTML='<div class="mobile-youtube-message"><span>Не удалось подключить видео.</span><button class="mobile-search-retry" data-youtube-retry>Повторить</button></div>';host.querySelector('[data-youtube-retry]').onclick=()=>{host.innerHTML='<div class="mobile-youtube-message">Подключаем видео…</div>';if(NATIVE?.prepareYoutubeEmbed)NATIVE.prepareYoutubeEmbed(id);else window.lumaMobileYoutubeReady(id,false);};return;}host.innerHTML=`<iframe title="YouTube" src="https://www.youtube-nocookie.com/embed/${encodeURIComponent(id)}?autoplay=1&amp;playsinline=1&amp;rel=0&amp;enablejsapi=1" allow="autoplay; encrypted-media; picture-in-picture" allowfullscreen></iframe>`;};
-window.lumaYoutubePause=()=>{const f=mobileYoutubePage?.pg.querySelector('.mobile-youtube-player iframe');f?.contentWindow?.postMessage(JSON.stringify({event:'command',func:'pauseVideo',args:[]}), 'https://www.youtube-nocookie.com');};
+let mobileYoutubePage = null;
+const mobileYoutubeOrigin = 'https://www.youtube-nocookie.com';
+const mobileYoutubeActive = state => mobileYoutubePage === state && alivePg(state.pg);
+
+function mobileYoutubeStatus(state, message, failed = false) {
+  if (!mobileYoutubeActive(state)) return;
+  state.status.classList.toggle('hidden', !message);
+  state.status.classList.toggle('is-loading', !!message && !failed && state.phase !== 'tap');
+  state.text.textContent = message;
+  state.retry.classList.toggle('hidden', !failed);
+}
+
+function mobileYoutubeMessage(state, data) {
+  state.frame?.contentWindow?.postMessage(JSON.stringify({ ...data, id:'mobileYoutubeFrame', channel:'widget' }), mobileYoutubeOrigin);
+}
+
+function mobileStartYoutube(state) {
+  clearTimeout(state.timer); clearInterval(state.sample);
+  state.frame?.remove();
+  Object.assign(state, { frame:null, phase:'prepare', subscribed:false, playerState:null, currentTime:0 });
+  mobileYoutubeStatus(state, 'Подключаем YouTube…');
+  state.timer = setTimeout(() => {
+    if (!mobileYoutubeActive(state) || state.phase !== 'prepare') return;
+    state.phase = 'failed';
+    NATIVE?.clearYoutubeEmbed?.();
+    mobileYoutubeStatus(state, 'YouTube не подключился за 8 секунд.', true);
+  }, 8000);
+  if (NATIVE?.prepareYoutubeEmbed) NATIVE.prepareYoutubeEmbed(state.id);
+  else window.lumaMobileYoutubeReady(state.id, false);
+}
+
+function openMobileYoutube(id) {
+  if (!/^[A-Za-z0-9_-]{11}$/.test(String(id || ''))) return;
+  const pg = pushPage();
+  pg.innerHTML = `${backBtn()}<div class="mobile-youtube"><h1>YouTube</h1>
+    <div class="mobile-youtube-player"></div>
+    <div class="mobile-youtube-message"><span class="spin" aria-hidden="true"></span><span data-youtube-status role="status"></span><button type="button" class="mobile-search-retry hidden" data-youtube-retry>Повторить</button></div>
+    ${NATIVE?.openYoutube ? '<button type="button" class="btn" data-youtube-external>Открыть в YouTube ↗</button>' : ''}</div>`;
+  const state = { pg, id, frame:null, status:pg.querySelector('.mobile-youtube-message'),
+    text:pg.querySelector('[data-youtube-status]'), retry:pg.querySelector('[data-youtube-retry]') };
+  mobileYoutubePage = state;
+  const external = pg.querySelector('[data-youtube-external]');
+  if (external) external.onclick = () => { popPage(); NATIVE.openYoutube(id); };
+  state.retry.onclick = () => mobileStartYoutube(state);
+  pg._onClose = () => {
+    clearTimeout(state.timer); clearInterval(state.sample);
+    state.frame?.remove();
+    if (mobileYoutubePage === state) {
+      mobileYoutubePage = null;
+      NATIVE?.clearYoutubeEmbed?.();
+    }
+  };
+  mobileStartYoutube(state);
+}
+
+window.lumaMobileYoutubeReady = (id, ok) => {
+  const state = mobileYoutubePage;
+  if (!state || state.id !== id || state.phase !== 'prepare' || !mobileYoutubeActive(state)) return;
+  clearTimeout(state.timer);
+  if (!ok) {
+    state.phase = 'failed';
+    mobileYoutubeStatus(state, 'Не удалось подключить YouTube.', true);
+    return;
+  }
+  const frame = state.frame = document.createElement('iframe');
+  frame.id = 'mobileYoutubeFrame';
+  frame.title = 'YouTube';
+  frame.allow = 'autoplay; encrypted-media; picture-in-picture';
+  frame.allowFullscreen = true;
+  frame.onload = () => { if (mobileYoutubeActive(state)) mobileYoutubeMessage(state, { event:'listening' }); };
+  frame.src = `${mobileYoutubeOrigin}/embed/${id}?autoplay=1&playsinline=1&rel=0&enablejsapi=1&origin=${encodeURIComponent(location.origin)}`;
+  state.phase = 'loading';
+  state.pg.querySelector('.mobile-youtube-player').replaceChildren(frame);
+  mobileYoutubeStatus(state, 'Запускаем видео…');
+  state.sample = setInterval(() => mobileYoutubeMessage(state, { event:'listening' }), 500);
+  state.timer = setTimeout(() => {
+    if (!mobileYoutubeActive(state) || !['loading','tap'].includes(state.phase)) return;
+    clearInterval(state.sample);
+    state.phase = 'slow';
+    mobileYoutubeStatus(state, 'Если видео не началось за 35 секунд, повторите попытку.', true);
+  }, 35000);
+};
+
+window.addEventListener('message', event => {
+  const state = mobileYoutubePage;
+  if (!state?.frame || !mobileYoutubeActive(state) || state.phase === 'failed'
+      || event.source !== state.frame.contentWindow || event.origin !== mobileYoutubeOrigin) return;
+  let data = event.data;
+  if (typeof data === 'string') { try { data = JSON.parse(data); } catch { return; } }
+  if (['onReady','initialDelivery','infoDelivery'].includes(data?.event)) {
+    clearInterval(state.sample);
+    if (!state.subscribed) {
+      state.subscribed = true;
+      for (const name of ['onStateChange','onError','onAutoplayBlocked']) {
+        mobileYoutubeMessage(state, { event:'command', func:'addEventListener', args:[name] });
+      }
+    }
+  }
+  if (data?.event === 'onError') {
+    clearTimeout(state.timer); clearInterval(state.sample);
+    state.phase = 'failed';
+    mobileYoutubeStatus(state, 'YouTube не смог воспроизвести видео.', true);
+    return;
+  }
+  if (data?.event === 'onAutoplayBlocked' && state.phase === 'loading') {
+    state.phase = 'tap';
+    mobileYoutubeStatus(state, 'Нажмите воспроизведение в плеере.');
+  }
+  if (data?.event === 'onStateChange' && Number.isInteger(data.info)) state.playerState = data.info;
+  if (data?.event === 'infoDelivery' || data?.event === 'initialDelivery') {
+    if (Number.isInteger(data.info?.playerState)) state.playerState = data.info.playerState;
+    if (Number.isFinite(data.info?.currentTime)) state.currentTime = data.info.currentTime;
+  }
+  if (state.phase !== 'ready' && state.playerState === 1 && state.currentTime > 0.2) {
+    clearTimeout(state.timer); clearInterval(state.sample);
+    state.phase = 'ready';
+    mobileYoutubeStatus(state, '');
+  }
+});
+
+window.lumaYoutubePause = () => {
+  if (mobileYoutubePage) mobileYoutubeMessage(mobileYoutubePage, {event:'command',func:'pauseVideo',args:[]});
+};
 function openTrailer(t) {
-  if (t.src === 'YouTube' && NATIVE && NATIVE.openYoutube) { openMobileYoutube(t.id); return; }
+  if (t.src === 'YouTube') { openMobileYoutube(t.id); return; }
   if (t.src === 'Rutube') { playTrailer(t); return; }
   if (NATIVE && NATIVE.openUrl) NATIVE.openUrl(t.url);
 }

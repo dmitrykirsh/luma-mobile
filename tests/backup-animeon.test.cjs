@@ -7,7 +7,8 @@ function context(channel = true) {
   const S={favs:[],history:[],seen:{},done:{},gone:{},progress:{},secrets:{},extra:{}};
   const ctx={S,window:channel?{LumaAnimeOnSecret:{}}:{},save(){},aoAdoptSecret(value){ctx.adopted=value;},console};
   vm.createContext(ctx);
-  vm.runInContext(fs.readFileSync('app/src/main/assets/backup.js','utf8')+'\nthis.merge = mergeBackup;',ctx);
+  vm.runInContext(fs.readFileSync('app/src/main/assets/backup.js','utf8')+'\nthis.importBackup = mergeBackup;',ctx);
+  ctx.merge=payload=>ctx.importBackup({app:'Luma',format:1,...payload});
   return ctx;
 }
 

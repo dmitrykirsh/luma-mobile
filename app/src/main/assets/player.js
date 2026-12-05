@@ -15,6 +15,7 @@ const NPI = {
   prev: '<svg viewBox="0 0 24 24" class="f"><path d="M6 5h2.400v14H6zM20 5.500v13L9.500 12z"/></svg>',
   next: '<svg viewBox="0 0 24 24" class="f"><path d="M15.600 5H18v14h-2.400zM4 5.500v13L14.500 12z"/></svg>',
   back: '<svg viewBox="0 0 24 24"><path d="M15 5l-7 7 7 7"/></svg>',
+  close: '<svg viewBox="0 0 24 24"><path d="m6 6 12 12M18 6 6 18"/></svg>',
   check: '<svg viewBox="0 0 24 24"><path d="M5 12.500l4.500 4.500L19 7.500"/></svg>',
   rew: '<svg viewBox="0 0 24 24"><path d="M3.500 12a8.500 8.500 0 1 0 2.700-6.200"/><path d="M3 3.800v4.700h4.700"/></svg>',
   fwd: '<svg viewBox="0 0 24 24"><path d="M20.500 12a8.500 8.500 0 1 1-2.700-6.200"/><path d="M21 3.800v4.700h-4.700"/></svg>',
@@ -26,22 +27,39 @@ const NPI = {
 function npDom() {
   const el = $('#np'); if (el.dataset.ready) return; el.dataset.ready = 1;
   el.innerHTML = `<div class="np-load"><div class="spin"></div></div><div class="np-buf hidden"><div class="spin"></div></div>
+    <div class="np-live-error hidden"><span role="status">Канал сейчас недоступен</span><button type="button" class="btn" id="npLiveRetry">Повторить</button></div>
     <div class="np-touch" id="npTouch"></div><div class="np-shade"></div>
     <div class="np-fb l"></div><div class="np-fb r"></div><div class="np-hint hidden"></div>
-    <div class="np-top"><button class="np-ib" id="npBack" aria-label="Закрыть плеер">${NPI.back}</button><div class="np-title"><b></b><span></span></div></div>
+    <div class="np-top"><button type="button" class="np-ib" id="npBack" aria-label="Закрыть плеер">${NPI.back}</button><div class="np-title"><b></b><span></span></div><span class="np-live-badge lv hidden" id="npLiveBadge">В эфире</span></div>
     <div class="np-mid"><button class="np-ib m" id="npPrev" aria-label="Предыдущее">${NPI.prev}</button><button class="np-ib big" id="npToggle" aria-label="Пауза">${NPI.pause}</button><button class="np-ib m" id="npNext" aria-label="Следующее">${NPI.next}</button></div>
     <div class="np-sub"></div>
     <div class="np-skip hidden"><button id="npSkip"><span></span></button></div>
     <div class="np-bot"><div class="np-seek" id="npSeek"><div class="np-thumb hidden"><div class="img"></div><span></span></div><div class="rail"><i class="pos"></i></div><b class="knob"></b></div>
       <div class="np-times"><span class="t0">0:00</span><span class="t1">0:00</span></div>
-      <div class="np-chips"><button class="lv" data-m="prog">Программа</button><button class="lv" data-m="list">Каналы</button><button class="lv" data-m="src">Источник</button><button class="lv" data-m="star">☆ В избранное</button><button class="vod" data-m="eps">Серии</button><button data-m="audio">Звук</button><button class="vod" data-m="subs">Субтитры</button><button data-m="quality">Качество</button><button class="vod" data-m="speed">Скорость</button></div></div>
-    <div class="np-menu hidden" id="npMenu"></div>`;
+      <div class="np-chips"><button class="lv" data-m="list">Каналы</button><button class="lv" data-m="prog">Программа</button><button class="lv" data-m="src">Источники</button><button class="vod" data-m="eps">Серии</button><button data-m="quality">Качество</button><button data-m="audio">Звук</button><button class="vod" data-m="subs">Субтитры</button><button class="vod" data-m="speed">Скорость</button><button class="lv" data-m="star">В избранное</button></div></div>
+    <div class="np-menu-backdrop hidden" id="npMenuBackdrop" aria-hidden="true"></div>
+    <section class="np-menu hidden" id="npMenu" role="dialog" aria-modal="true" aria-labelledby="npMenuTitle">
+      <header class="np-menu-head"><h3 id="npMenuTitle"></h3><button type="button" id="npMenuClose" class="np-ib" aria-label="Закрыть меню">${NPI.close}</button></header>
+      <div class="ml" id="npMenuBody"></div>
+    </section>`;
   $('#npBack').onclick = () => npClose();
+  $('#npLiveRetry').onclick = () => { if (NP.live?.failed) tvPlay(NP.live.ch, 0, false); };
   $('#npToggle').onclick = () => { NATIVE.npCmd('toggle', 0); npUi(3500); };
   $('#npPrev').onclick = () => (NP.live ? tvZap(-1) : npNext(-1));
   $('#npNext').onclick = () => (NP.live ? tvZap(1) : npNext(1));
   $('#npSkip').onclick = () => npDoSkip();
-  $$('.np-chips button').forEach((b) => (b.onclick = () => (NP.live && ['star', 'src'].includes(b.dataset.m) ? tvChip(b.dataset.m) : openMenu(b.dataset.m))));
+  $$('.np-chips button').forEach(b => b.onclick = () => {
+    if (NP.live && b.dataset.m === 'star') tvChip(b.dataset.m);
+    else openMenu(b.dataset.m, b);
+  });
+  $('#npMenuClose').onclick = closeMenu;
+  $('#npMenuBackdrop').onclick = closeMenu;
+  $('#npMenu').onkeydown = event => {
+    if (event.key !== 'Escape') return;
+    event.preventDefault();
+    event.stopPropagation();
+    closeMenu();
+  };
   bindTouch(); bindSeek();
   $('#npMenu').addEventListener('click', onMenuClick);
 }
@@ -127,12 +145,15 @@ window.npPauseIfPlaying = () => { if (NP.on && NP.st.w) NATIVE.npCmd('pause', 0)
 /* ---------- состояние от плеера ---------- */
 window.npState = (s) => {
   if (!NP.on) return;
+  if (NP.live && !tvLiveState(s)) return;
   NP.st = s;
   const p = s.p / 1000, d = s.d / 1000;
   if (NP.completed && s.pl && d > 0 && p < d - 45) NP.completed = false;
   if (d && !NP.scrub) paintSeek(p, d);
-  $('#np .np-load').classList.toggle('hidden', !(s.b && s.p < 1500));
-  $('#np .np-buf').classList.toggle('hidden', !(s.b && s.p >= 1500));
+  if (!NP.live) {
+    $('#np .np-load').classList.toggle('hidden', !(s.b && s.p < 1500));
+    $('#np .np-buf').classList.toggle('hidden', !(s.b && s.p >= 1500));
+  }
   const pb = $('#npToggle'); pb.setAttribute('aria-label', s.w ? 'Пауза' : 'Воспроизвести'); const html = s.w ? NPI.pause : NPI.play; if (pb.dataset.i !== (s.w ? 'p' : 'q')) { pb.innerHTML = html; pb.dataset.i = s.w ? 'p' : 'q'; }
   npSkipCheck(p);
   if (!NP.completed && Date.now() - NP.lastSave > 5000 && d > 120 && s.p > 3000) { NP.lastSave = Date.now(); storeProgress(NP.key, p, d); }
@@ -220,7 +241,7 @@ window.npCue = (t) => {
 /* ---------- панель: показать и спрятать ---------- */
 function npUi(ms = 3500) {
   const el = $('#np'); el.classList.add('ui'); NP.ui = true; clearTimeout(NP.uiT);
-  if (ms) NP.uiT = setTimeout(() => { if (!NP.menu && !NP.scrub) { el.classList.remove('ui'); NP.ui = false; } }, ms);
+  if (ms && !NP.live?.failed) NP.uiT = setTimeout(() => { if (!NP.menu && !NP.scrub) { el.classList.remove('ui'); NP.ui = false; } }, ms);
   npPaintChips();
 }
 function npUiHide() { clearTimeout(NP.uiT); $('#np').classList.remove('ui'); NP.ui = false; }
@@ -312,11 +333,47 @@ const hideThumb = () => $('#np .np-thumb')?.classList.add('hidden');
 
 /* ---------- меню ---------- */
 const NP_SPEEDS = [0.75, 1, 1.1, 1.25, 1.5, 1.75, 2];
-function openMenu(kind) { NP.menu = kind; clearTimeout(NP.uiT); $('#npMenu').classList.remove('hidden'); renderMenu(); }
-function closeMenu() { NP.menu = ''; const m = $('#npMenu'); if (m) { m.classList.add('hidden'); m.innerHTML = ''; } if (NP.on) npUi(3000); }
+function openMenu(kind, trigger = document.activeElement) {
+  if (NP.menu === kind) { closeMenu(); return; }
+  if (!NP.menu) NP.menuTrigger = trigger;
+  NP.menu = kind;
+  clearTimeout(NP.uiT);
+  NP.resetGesture?.();
+  $('#npMenu').classList.remove('hidden');
+  $('#npMenuBackdrop').classList.remove('hidden');
+  npSetMenuInert(true);
+  renderMenu();
+  const body = $('#npMenuBody');
+  body.scrollTop = 0;
+  $('.mr.on, .tp.now, .meps .cur', body)?.scrollIntoView({ block:'nearest' });
+  $('#npMenuClose').focus({ preventScroll:true });
+}
+function npSetMenuInert(inert) {
+  for (const child of $('#np')?.children || []) {
+    if (child.id !== 'npMenu' && child.id !== 'npMenuBackdrop') child.inert = inert;
+  }
+}
+function closeMenu() {
+  NP.menu = '';
+  const trigger = NP.menuTrigger;
+  NP.menuTrigger = null;
+  if (trigger) npSetMenuInert(false);
+  $('#npMenu')?.classList.add('hidden');
+  $('#npMenuBackdrop')?.classList.add('hidden');
+  if (NP.on) {
+    npUi(3000);
+    if (trigger?.isConnected) trigger.focus({ preventScroll:true });
+  }
+}
 function renderMenu() {
-  const box = $('#npMenu'); if (!box || !NP.menu) return;
-  if (NP.live && (NP.menu === 'prog' || NP.menu === 'list')) { const m = tvMenu(NP.menu); box.innerHTML = `<h3>${esc(m.title)}</h3><div class="ml">${m.html}</div>`; const cur = $('.mr.on', box); if (cur) cur.scrollIntoView({ block: 'center' }); return; }
+  const body = $('#npMenuBody'), heading = $('#npMenuTitle');
+  if (!body || !NP.menu) return;
+  if (NP.live && ['prog','list','src'].includes(NP.menu)) {
+    const menu = tvMenu(NP.menu);
+    heading.textContent = menu.title;
+    body.innerHTML = menu.html;
+    return;
+  }
   let tr = {}; try { tr = JSON.parse(NATIVE.npTracks()); } catch {}
   const row = (label, sel, attrs, sub) => `<button class="mr ${sel ? 'on' : ''}" ${attrs}><i>${sel ? NPI.check : ''}</i><span>${esc(label)}</span>${sub ? `<small>${esc(sub)}</small>` : ''}</button>`;
   let html = '', title = '';
@@ -343,13 +400,18 @@ function renderMenu() {
     const cur = NP.npSeason || NP.season, sObj = NP.seasons.find((s) => String(s.season) === String(cur)) || NP.seasons[0];
     html = `<div class="mch">${NP.seasons.map((s) => `<button class="${s.season == sObj.season ? 'on' : ''}" data-nseason="${s.season}">Сезон ${s.season}</button>`).join('')}</div><div class="meps">${sObj.episodes.map((e) => `<button class="${String(e) === String(NP.episode) && String(sObj.season) === String(NP.season) ? 'cur' : ''} ${isDone(NP.d.id, sObj.season, e) ? 'done' : ''}" data-nep="${e}" data-nsn="${sObj.season}">${e}</button>`).join('')}</div>`;
   }
-  box.innerHTML = `<h3>${esc(title)}</h3><div class="ml">${html}</div>`;
+  heading.textContent = title;
+  body.innerHTML = html;
 }
 function onMenuClick(e) {
   const el = e.target.closest('button'); if (!el) return;
   if(el.dataset.aoNextVoice!==undefined && NP.aoPendingEpisode){const pending=NP.aoPendingEpisode,voice=(NP.d?._ao?.translations?.[String(pending.episode)]||[])[Number(el.dataset.aoNextVoice)];if(voice){NP.aoPendingEpisode=null;closeMenu();playItem(NP.d,NP.seasons,pending.season,pending.episode,{voice});}return;}
   if(el.dataset.aoAudio!==undefined && NP.d?._ao){const voice=(NP.d._ao.translations?.[String(NP.episode)]||[])[Number(el.dataset.aoAudio)];if(voice&&voice!==NP.d._aoSelectedVoice){try{if(!NP.completed&&NP.st.d>120000)storeProgress(NP.key,NP.st.p/1000,NP.st.d/1000);}catch{}closeMenu();playItem(NP.d,NP.seasons,NP.season,NP.episode,{voice});}else closeMenu();return;}
-  if (el.dataset.tvplay) { const c = tvChan(el.dataset.tvplay); closeMenu(); if (c) tvPlay(c); return; }
+  if (el.dataset.tvplay) { const c = mobileTvChannel(el.dataset.tvplay); closeMenu(); if (c) tvPlay(c); return; }
+  if (el.dataset.tvsource !== undefined) {
+    if (!el.disabled) { closeMenu(); tvSelectSource(Number(el.dataset.tvsource)); }
+    return;
+  }
   if (el.dataset.nsize) { npPrefs().subSize = el.dataset.nsize; save(); npApplySubSize(); renderMenu(); return; }
   if (el.dataset.nsel) {
     NATIVE.npSelect(el.dataset.nsel, +el.dataset.g, +el.dataset.t);

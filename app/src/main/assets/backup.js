@@ -15,9 +15,54 @@ function mergeTvFavorites(localList, localMeta, incomingList, incomingMeta) {
   return { list:list.filter(id=>!meta[id] || meta[id].on), meta };
 }
 
+function validMobileBackup(backup) {
+  const record = value => !!value && typeof value === 'object' && !Array.isArray(value);
+  const data = backup?.data;
+  if (!['Luma', 'Lift'].includes(backup?.app) || !record(data) || (backup.secrets != null && !record(backup.secrets))) return false;
+  return ['favs', 'history', 'lists', 'tvCustom', 'lumaNotifications'].every(key => data[key] == null || Array.isArray(data[key]))
+    && ['seen', 'done'].every(key => data[key] == null || (record(data[key]) && Object.values(data[key]).every(Array.isArray)))
+    && ['progress', 'tvStats'].every(key => data[key] == null || (record(data[key]) && Object.values(data[key]).every(record)));
+}
+
+function mobileLegacyTmdbKey(value) {
+  if (typeof value !== 'string') return value;
+  return value.replace(/^((?:(?:f|h):|(?:vk|rutube)~[^~]+~)?)tmdb:([1-9]\d*)(?=:|$)/,
+    (key, prefix, id) => Number.isSafeInteger(Number(id)) ? prefix + 'tmdb:movie:' + id : key);
+}
+function normalizeMobileTitleState(data) {
+  const state = {...data};
+  for (const [name, stamp] of [['favs','at'],['history','ts']]) {
+    if (!Array.isArray(data[name])) continue;
+    const items = new Map();
+    for (const item of data[name]) {
+      if (!item || item.id == null) continue;
+      const id = mobileLegacyTmdbKey(item.id), key = String(id), previous = items.get(key);
+      const poster = typeof item.poster === 'string' ? item.poster.replace(/^tmdbimg:\/\/image\/t\/p\//, 'https://image.tmdb.org/t/p/') : item.poster;
+      if (!previous || Number(item[stamp] || 0) > Number(previous[stamp] || 0)) {
+        const copy = {...item,id};
+        if (item.routeId) copy.routeId = mobileLegacyTmdbKey(item.routeId);
+        if (poster !== undefined) copy.poster = poster;
+        items.set(key,copy);
+      }
+    }
+    state[name] = [...items.values()];
+  }
+  for (const field of ['gone','progress','seen','done','watchPrefs']) {
+    if (!data[field] || typeof data[field] !== 'object' || Array.isArray(data[field])) continue;
+    const entries = new Map();
+    for (const [key,item] of Object.entries(data[field])) {
+      const id = mobileLegacyTmdbKey(key), old = entries.get(id);
+      if (Array.isArray(old) && Array.isArray(item)) entries.set(id,[...new Set([...old,...item])]);
+      else if (old === undefined || Number(item?.ts || item) > Number(old?.ts || old)) entries.set(id,item);
+    }
+    state[field] = Object.fromEntries(entries);
+  }
+  return state;
+}
 function mergeBackup(b) {
+  if (!validMobileBackup(b)) throw Error('FORMAT');
   if(b?.secrets?.animeon&&!window.LumaAnimeOnSecret)throw new Error('ANIMEON_SECURE_CHANNEL_UNAVAILABLE');
-  const d = b.data || {};
+  const d = normalizeMobileTitleState(b.data);
   const favs = new Map();for(const item of [...(S.favs||[]),...(d.favs||[])]){if(!item||item.id==null)continue;const key=String(item.id),old=favs.get(key);if(!old||Number(item.at||0)>Number(old.at||0))favs.set(key,item);}S.favs=[...favs.values()];
   const m = new Map();
   for (const x of [...(S.history || []), ...(d.history || [])]) { if(!x||x.id==null)continue;const key=String(x.id),o = m.get(key); if (!o || (x.ts || 0) > (o.ts || 0)) m.set(key, x); }
@@ -40,7 +85,7 @@ function mergeBackup(b) {
   S.secrets = { ...(S.secrets || {}), ...incomingSecrets };
   const x = (S.extra = S.extra || {});
   // Сохраняем поля других платформ при круговом обмене, даже если на телефоне пока нет их экранов.
-  const owned=new Set(['favs','history','seen','done','gone','progress','watchPrefs','lists','tvFav','tvFavMeta','tvStats','tvCustom','tvLast']);
+  const owned=new Set(['favs','history','seen','done','gone','progress','watchPrefs','lists','tvFav','tvFavMeta','tvStats','tvCustom','tvLast','lumaNotifications','animeNotificationSnapshot']);
   const timed=new Set(['sourceHistory','sportFollows','sportReminders','tvEpgLinks']);
   const foreign=x.syncForeign={...(x.syncForeign||{})};
   for(const [key,value] of Object.entries(d)){
@@ -49,6 +94,7 @@ function mergeBackup(b) {
       const merged={...(foreign[key]||{})};for(const [id,item] of Object.entries(value)){if(['__proto__','prototype','constructor'].includes(id))continue;const old=merged[id];if(item&&typeof item==='object'&&(!old||Number(item.ts||0)>Number(old.ts||0)))merged[id]=item;}foreign[key]=merged;
     }else foreign[key]=value;
   }
+  if (typeof mergeMobileNotices === 'function') mergeMobileNotices(d);
   if (d.watchPrefs && typeof d.watchPrefs === 'object' && !Array.isArray(d.watchPrefs)) {
     x.watchPrefs = { ...(x.watchPrefs || {}) };
     for (const [id, pref] of Object.entries(d.watchPrefs)) if (pref && typeof pref === 'object' && !Array.isArray(pref) && (!x.watchPrefs[id] || Number(pref.ts || 0) > Number(x.watchPrefs[id].ts || 0))) x.watchPrefs[id] = pref;

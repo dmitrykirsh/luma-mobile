@@ -164,25 +164,25 @@ class DriveSync(private val ctx: Context, private val js: (String) -> Unit) {
     fun cancelConnect() { gen++; try { loopback?.close() } catch (_: Exception) {} }
 
     private fun ensureAccess(): String {
-        if (access.isNotEmpty() && System.currentTimeMillis() < accessExp - 15000) return access
         val refresh = refreshToken(); if (refresh.isEmpty()) throw Exception("NO_AUTH")
+        if (access.isNotEmpty() && System.currentTimeMillis() < accessExp - 15000) return access
         val k = kind()
         val body = FormBody.Builder().add("client_id", clientId(k)).add("client_secret", clientSecret(k))
             .add("refresh_token", refresh).add("grant_type", "refresh_token").build()
         val r = http.newCall(Request.Builder().url(TOKEN_URL).post(body).build()).execute()
         val t = JSONObject(r.body?.string() ?: "{}")
-        if (!t.has("access_token")) throw Exception("NO_AUTH")
+        if (!t.has("access_token") || refresh != refreshToken()) throw Exception("NO_AUTH")
         access = t.getString("access_token"); accessExp = System.currentTimeMillis() + t.optInt("expires_in", 3600) * 1000L
         return access
     }
 
     /** Имя, почта и фото аккаунта (Drive about.get разрешён и при scope drive.file); кэшируем, чтобы показывать в настройках. */
-    private fun loadProfile(token: String) {
+    private fun loadProfile(token: String, refresh: String) {
         if (!prefs.getString("name", "").isNullOrEmpty()) return
         try {
             val r = http.newCall(Request.Builder().url("https://www.googleapis.com/drive/v3/about?fields=user(displayName,photoLink,emailAddress)").header("Authorization", "Bearer $token").build()).execute()
             val u = JSONObject(r.body?.string() ?: "{}").optJSONObject("user") ?: return
-            prefs.edit().putString("name", u.optString("displayName")).putString("photo", u.optString("photoLink")).putString("email", u.optString("emailAddress")).apply()
+            if (refresh == refreshToken()) prefs.edit().putString("name", u.optString("displayName")).putString("photo", u.optString("photoLink")).putString("email", u.optString("emailAddress")).apply()
         } catch (_: Exception) {}
     }
 
@@ -209,25 +209,51 @@ class DriveSync(private val ctx: Context, private val js: (String) -> Unit) {
     }
 
     /* ---------- скачать то, что лежит в Drive (для слияния в JS) ---------- */
+    private fun findRemoteFile(token: String): String {
+        val q = java.net.URLEncoder.encode("name='$FILE_NAME' and trashed=false", "UTF-8")
+        val request = Request.Builder().url("$DRIVE_FILES?q=$q&fields=files(id)").header("Authorization", "Bearer $token").build()
+        return http.newCall(request).execute().use { result ->
+            if (!result.isSuccessful) throw Exception("DRIVE_LIST")
+            val files = JSONObject(result.body?.string() ?: "").getJSONArray("files")
+            if (files.length() == 0) "" else files.getJSONObject(0).getString("id").ifBlank { throw Exception("DRIVE_LIST") }
+        }
+    }
+
+    private fun downloadRemoteFile(token: String, id: String): String? {
+        val request = Request.Builder().url("$DRIVE_FILES/$id?alt=media").header("Authorization", "Bearer $token").build()
+        return http.newCall(request).execute().use { result ->
+            if (result.code == 404) null
+            else {
+                if (!result.isSuccessful) throw Exception("DOWNLOAD")
+                result.body?.string() ?: throw Exception("DOWNLOAD")
+            }
+        }
+    }
+
     fun fetchRemoteAsync() {
+        val refresh = refreshToken()
         Thread({
             try {
-                if (refreshToken().isEmpty()) { err("lumaDriveRemote", "NO_AUTH"); return@Thread }
+                if (refresh.isEmpty()) { err("lumaDriveRemote", "NO_AUTH"); return@Thread }
                 val token = ensureAccess()
-                loadProfile(token)
-                var id = fileId()
-                if (id.isEmpty()) {
-                    val q = "name='$FILE_NAME' and trashed=false"
-                    val url = "$DRIVE_FILES?q=" + java.net.URLEncoder.encode(q, "UTF-8") + "&fields=files(id)"
-                    val r = http.newCall(Request.Builder().url(url).header("Authorization", "Bearer $token").build()).execute()
-                    val files = JSONObject(r.body?.string() ?: "{}").optJSONArray("files")
-                    if (files != null && files.length() > 0) { id = files.getJSONObject(0).getString("id"); prefs.edit().putString("fileId", id).apply() }
+                loadProfile(token, refresh)
+                var id = fileId().ifEmpty { findRemoteFile(token) }
+                var data = if (id.isEmpty()) null else downloadRemoteFile(token, id)
+                if (id.isNotEmpty() && data == null) {
+                    val replacement = findRemoteFile(token)
+                    if (replacement == id) throw Exception("DOWNLOAD")
+                    id = replacement
+                    data = if (id.isEmpty()) null else downloadRemoteFile(token, id) ?: throw Exception("DOWNLOAD")
                 }
-                if (id.isEmpty()) { cb("lumaDriveRemote", JSONObject().put("ok", true)); return@Thread }
-                val dr = http.newCall(Request.Builder().url("$DRIVE_FILES/$id?alt=media").header("Authorization", "Bearer $token").build()).execute()
-                if (!dr.isSuccessful) { cb("lumaDriveRemote", JSONObject().put("ok", true)); return@Thread }
-                cb("lumaDriveRemote", JSONObject().put("ok", true).put("data", dr.body?.string() ?: ""))
-            } catch (e: Exception) { err("lumaDriveRemote", if (e.message == "NO_AUTH") "NO_AUTH" else "NETWORK") }
+                if (refresh != refreshToken()) return@Thread
+                val reply = JSONObject().put("ok", true)
+                if (id.isEmpty()) prefs.edit().remove("fileId").apply()
+                else {
+                    prefs.edit().putString("fileId", id).apply()
+                    reply.put("data", data)
+                }
+                cb("lumaDriveRemote", reply)
+            } catch (e: Exception) { if (refresh == refreshToken()) err("lumaDriveRemote", if (e.message == "NO_AUTH") "NO_AUTH" else "NETWORK") }
         }, "luma-drive-fetch").start()
     }
 

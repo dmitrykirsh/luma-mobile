@@ -31,7 +31,7 @@ object MobileReminders {
         return PendingIntent.getBroadcast(c, 0, i, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
     }
     private fun channel(c: Context) {
-        if (Build.VERSION.SDK_INT >= 26) c.getSystemService(NotificationManager::class.java).createNotificationChannel(NotificationChannel(CHANNEL, "Напоминания Luma", NotificationManager.IMPORTANCE_DEFAULT).apply { description = "Начало матчей и телепередач" })
+        if (Build.VERSION.SDK_INT >= 26) c.getSystemService(NotificationManager::class.java).createNotificationChannel(NotificationChannel(CHANNEL, "Напоминания Luma", NotificationManager.IMPORTANCE_DEFAULT).apply { description = "Начало телепередач" })
     }
     fun exactEnabled(c: Context): Boolean = Build.VERSION.SDK_INT < 31 || c.getSystemService(AlarmManager::class.java).canScheduleExactAlarms()
     fun enabled(c: Context): Boolean {
@@ -47,6 +47,7 @@ object MobileReminders {
         val now = System.currentTimeMillis()
         val clean = JSONArray()
         for (x in objects(parsed).take(300)) {
+            if (x.optString("kind") != "tv") continue
             val id=x.optString("id"); val start=x.optLong("startsAt"); val title=x.optString("title").trim()
             if (id.isBlank() || id.length > 400 || title.isBlank() || start <= 0 || start > now + 366L * 86400000L) continue
             clean.put(JSONObject().put("id", id).put("title", title.take(240)).put("startsAt",start).put("endsAt",x.optLong("endsAt")).put("kind",x.optString("kind")).put("subtitle",x.optString("subtitle").take(160)).put("shown",x.optBoolean("shown")))
@@ -71,13 +72,13 @@ object MobileReminders {
             val id=o.optString("id"); val start=o.optLong("startsAt"); val end=o.optLong("endsAt")
             val expiry=if(o.optString("kind")=="tv" && end>start) minOf(start+3600000L,end) else start+3600000L
             val pi=intent(c,id); alarm.cancel(pi)
-            if (fired.has(marker(o)) || now >= expiry) continue
+            if (o.optString("kind") != "tv" || fired.has(marker(o)) || now >= expiry) continue
             val at=maxOf(now+2000L,start-900000L)
             try { if (exactEnabled(c)) alarm.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP,at,pi) else alarm.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP,at,pi) } catch (_: SecurityException) { alarm.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP,at,pi) }
         }
     }
     @Synchronized fun markShownInApp(c: Context, id: String, start: Long): Boolean {
-        val item=objects(array(prefs(c).getString(DATA,"[]") ?: "[]")).find { it.optString("id")==id && it.optLong("startsAt")==start } ?: return false
+        val item=objects(array(prefs(c).getString(DATA,"[]") ?: "[]")).find { it.optString("kind")=="tv" && it.optString("id")==id && it.optLong("startsAt")==start } ?: return false
         val now=System.currentTimeMillis(); val end=item.optLong("endsAt")
         val expiry=if(item.optString("kind")=="tv"&&end>start) minOf(start+3600000L,end) else start+3600000L
         if(now<start-900000L || now>=expiry)return false
@@ -88,7 +89,7 @@ object MobileReminders {
         return true
     }
     @Synchronized fun deliver(c: Context, id: String) {
-        val item=objects(array(prefs(c).getString(DATA,"[]") ?: "[]")).find { it.optString("id")==id } ?: return
+        val item=objects(array(prefs(c).getString(DATA,"[]") ?: "[]")).find { it.optString("kind")=="tv" && it.optString("id")==id } ?: return
         val now=System.currentTimeMillis(); val start=item.optLong("startsAt"); val end=item.optLong("endsAt")
         val expiry=if(item.optString("kind")=="tv"&&end>start) minOf(start+3600000L,end) else start+3600000L
         if(now<start-900000L || now>=expiry || !enabled(c)) return

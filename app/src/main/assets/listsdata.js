@@ -131,28 +131,43 @@ async function getList(ref, quick) {
 }
 
 /* ---------- сопоставление записей подборки с каталогом ---------- */
-const lsMatches = (() => { try { return JSON.parse(localStorage.getItem('luma.m.lm') || '{}'); } catch { return {}; } })();
+const lsMatchKey = 'luma.m.lm2';
+const lsMatches = (() => { try { return JSON.parse(localStorage.getItem(lsMatchKey) || '{}'); } catch { return {}; } })();
 let lsSaveT = 0;
-const lsPersist = () => { clearTimeout(lsSaveT); lsSaveT = setTimeout(() => { try { if (Object.keys(lsMatches).length > 6000) { for (const k of Object.keys(lsMatches).slice(0, 2000)) delete lsMatches[k]; } localStorage.setItem('luma.m.lm', JSON.stringify(lsMatches)); } catch {} }, 1500); };
+const lsPersist = () => { clearTimeout(lsSaveT); lsSaveT = setTimeout(() => { try { if (Object.keys(lsMatches).length > 6000) { for (const k of Object.keys(lsMatches).slice(0, 2000)) delete lsMatches[k]; } localStorage.setItem(lsMatchKey, JSON.stringify(lsMatches)); } catch {} }, 1500); };
 async function matchFilm(f) {
-  const ck = f.key; if (ck && lsMatches[ck] !== undefined) return lsMatches[ck] || null;
+  const ck = f.key;
+  if (ck && Object.hasOwn(lsMatches,ck)) return lsMatches[ck];
   const kind = f.kind === 'tv' ? 'tv' : 'movie', types = kind === 'tv' ? L_TV : L_MOVIE;
-  const near = (x) => !f.year || !x.year || Math.abs(x.year - f.year) <= 1;
-  const pick = (items, names) => items.find((x) => types.includes(x.type) && near(x) && names.some((n) => nameOk(x.origin_name, n) || nameOk(x.name, n)));
+  const key = text => String(text || '').normalize('NFKC').toLowerCase().replace(/ё/g,'е').replace(/[^\p{L}\p{N}]+/gu,' ').trim();
+  const title = key(f.title), year = Number(f.year) || 0;
+  const exact = rows => {
+    const matches = new Map(rows.filter(item => !item.adult && (!year || Number(item.year ||
+      String(item.release_date || item.first_air_date || '').slice(0,4)) === year) &&
+      [item.title,item.name,item.original_title,item.original_name,item.origin_name].some(name => key(name) === title))
+      .map(item => [item.id,item]));
+    return matches.size === 1 ? matches.values().next().value : null;
+  };
+  if (!title) return null;
   await tmSlot();
   try {
-    let hit = pick(await search(f.title), [f.title]);
-    if (!hit && tmHas()) {
-      let t = null;
-      try {
-        if (f.tmdb) t = await tmdb(`/${kind}/${f.tmdb}`, {});
-        else { const p = { query: f.title }; if (f.year) p[kind === 'tv' ? 'first_air_date_year' : 'year'] = f.year; t = ((await tmdb('/search/' + kind, p)).results || [])[0] || null; }
-      } catch {}
-      const ru = t && (t.title || t.name), orig = t && (t.original_title || t.original_name), names = [ru, orig, f.title].filter(Boolean);
-      for (const q of [...new Set([ru, orig].filter(Boolean))]) { hit = pick(await search(q), names); if (hit) break; }
+    let result = null;
+    if (Number.isSafeInteger(Number(f.tmdb)) && Number(f.tmdb) > 0) {
+      const record = await tmdb(`/${kind}/${Number(f.tmdb)}`).catch(() => null);
+      if (Number(record?.id) === Number(f.tmdb)) result = tmdbCard(record,kind);
+    } else {
+      const params = {query:f.title,include_adult:'false'};
+      if (year) params[kind === 'tv' ? 'first_air_date_year' : 'year'] = year;
+      const response = await tmdb('/search/' + kind,params).catch(() => null);
+      result = tmdbCard(exact(response?.results || []),kind);
     }
-    lsMatches[ck] = hit ? brief(hit) : 0; lsPersist();
-    return hit ? lsMatches[ck] : null;
+    if (!result) {
+      const hits = await search(f.title).catch(() => []);
+      const hit = exact(hits.filter(item => types.includes(item.type)));
+      if (hit) result = brief(hit);
+    }
+    if (ck && result) { lsMatches[ck] = result; lsPersist(); }
+    return result;
   } catch { return null; } finally { tmFree(); }
 }
 

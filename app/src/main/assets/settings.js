@@ -1,5 +1,5 @@
 'use strict';
-/* Настройки (вкладка «Моё»): ключи сервисов, синхронизация с компьютером и ТВ, обновления, очистка. */
+/* Настройки: ключи сервисов, синхронизация с компьютером и ТВ, обновления, очистка. */
 const UPD_REPO = 'dmitrykirsh/luma-mobile';
 const UPD = { state: 'idle', cur: '', version: '', notes: '', url: '', pct: 0, err: '', at: 0 };
 const semParts = (v) => String(v || '').replace(/^v/i, '').split(/[.\-+]/).map((x) => parseInt(x, 10) || 0);
@@ -10,23 +10,38 @@ const lastSyncText = () => (S.synced ? new Date(S.synced).toLocaleString('ru', {
 let sheetEl = null;
 function openSheet(html) {
   closeSheet();
+  const surface = document.body.classList.contains('np') ? $('#np') : mobilePageSurface();
+  const opener = surface.contains(document.activeElement) ? document.activeElement : null;
   sheetEl = document.createElement('div'); sheetEl.className = 'sheet';
-  sheetEl.innerHTML = `<div class="sh-back"></div><div class="sh-box">${html}</div>`;
+  sheetEl.innerHTML = `<div class="sh-back"></div><div class="sh-box" role="dialog" aria-modal="true" tabindex="-1">${html}</div>`;
+  sheetEl._surface = surface; sheetEl._opener = opener;
+  surface.inert = true;
   document.body.appendChild(sheetEl);
+  const box = $('.sh-box', sheetEl), title = $('h3', box);
+  if (title?.textContent) box.setAttribute('aria-label', title.textContent);
+  box.focus({ preventScroll:true });
   $('.sh-back', sheetEl).onclick = closeSheet;
   return sheetEl;
 }
-function closeSheet() { if (!sheetEl) return false; const s = sheetEl; sheetEl = null; s.classList.add('out'); setTimeout(() => s.remove(), 220); return true; }
+function closeSheet() {
+  if (!sheetEl) return false;
+  const s = sheetEl; sheetEl = null;
+  s.inert = true; s.classList.add('out'); setTimeout(() => s.remove(), 220);
+  const surface = document.body.classList.contains('np') ? $('#np') : mobilePageSurface();
+  if (s._surface === surface || s._surface.id === 'np') s._surface.inert = false;
+  if (surface.contains(s._opener)) s._opener.focus({ preventScroll:true });
+  return true;
+}
 window.sheetBack = () => closeSheet();
 function animeOnStatus() { try { return JSON.parse(NATIVE?.aoStatus() || '{}'); } catch { return {}; } }
 function animeOnDialog() {
   const status = animeOnStatus();
   const s = openSheet(`<h3>AnimeOn</h3><p class="sub">Зарегистрируйтесь на сайте AnimeOn, затем введите почту и пароль здесь. Вход нужен для просмотра через плеер AnimeOn.</p><button class="btn" id="aoSite">Открыть сайт AnimeOn ↗</button>${status.connected ? `<p class="sub">Подключено: ${esc(status.email || 'аккаунт')}</p><button class="btn" id="aoLogout">Выйти из аккаунта</button>` : '<input id="aoEmail" type="email" inputmode="email" aria-label="Почта AnimeOn" placeholder="Почта" autocomplete="username" autocapitalize="off"><input id="aoPassword" type="password" aria-label="Пароль AnimeOn" placeholder="Пароль" autocomplete="current-password"><div class="derr" id="aoError"></div><div class="dbtns"><button class="btn primary" id="aoLogin">Войти</button></div>'}`); s.classList.add('ao-auth-sheet');
   $('#aoSite',s).onclick=()=>NATIVE?.openUrl('https://animeon.cc/');
-  $('#aoLogout',s)?.addEventListener('click',()=>{NATIVE?.aoLogout();aoRefreshSecret(true).then(()=>{save();syServe();});closeSheet();renderTab();toast('Аккаунт AnimeOn отключён');});
+  $('#aoLogout',s)?.addEventListener('click',()=>{NATIVE?.aoLogout();aoRefreshSecret(true).then(()=>{save();syServe();});closeSheet();refreshMobileSettings();renderTab();toast('Аккаунт AnimeOn отключён');});
   $('#aoLogin',s)?.addEventListener('click',()=>{const email=$('#aoEmail',s).value.trim(),password=$('#aoPassword',s).value;if(!email||!password){$('#aoError',s).textContent='Введите почту и пароль.';return;}if(!NATIVE?.aoLoginAsync){$('#aoError',s).textContent='Вход недоступен в этой сборке.';return;}$('#aoLogin',s).disabled=true;$('#aoError',s).textContent='Входим…';NATIVE.aoLoginAsync(email,password);$('#aoPassword',s).value='';});
 }
-window.lumaAnimeOnLogin = raw => {let result={};try{result=JSON.parse(raw);}catch{}const s=sheetEl;if(result.ok){aoRefreshSecret(true).then(()=>{save();syServe();});if(s&&$('#aoError',s)){closeSheet();renderTab();toast('AnimeOn подключён');}return;}if(!s||!$('#aoError',s))return;$('#aoLogin',s).disabled=false;$('#aoError',s).textContent=result.error==='INVALID_CREDENTIALS'?'Неверная почта или пароль.':'Не удалось войти. Проверьте подключение и попробуйте снова.';};
+window.lumaAnimeOnLogin = raw => {let result={};try{result=JSON.parse(raw);}catch{}const s=sheetEl;if(result.ok){aoRefreshSecret(true).then(()=>{save();syServe();});refreshMobileSettings();if(s&&$('#aoError',s)){closeSheet();renderTab();toast('AnimeOn подключён');}return;}if(!s||!$('#aoError',s))return;$('#aoLogin',s).disabled=false;$('#aoError',s).textContent=result.error==='INVALID_CREDENTIALS'?'Неверная почта или пароль.':'Не удалось войти. Проверьте подключение и попробуйте снова.';};
 
 /* ---------- ключи сервисов ---------- */
 function keyDlg(name) {
@@ -39,13 +54,14 @@ function keyDlg(name) {
     if (!K.re.test(key)) { err.textContent = 'Это не похоже на ключ ' + K.name + '. Проверьте длину и символы.'; return; }
     const b = $('#kok', s); b.disabled = true; b.style.opacity = .6; err.textContent = '';
     let bad = null; try { bad = await K.check(key); } catch { bad = 'NET'; }
+    if (!s.isConnected || s.classList.contains('out')) return;
     b.disabled = false; b.style.opacity = 1;
     if (bad && bad !== 'LIMIT') { err.textContent = KEY_ERR[bad] || 'Не получилось проверить ключ.'; return; }
     S.secrets = S.secrets || {}; S.secrets[name] = key; save();
     tmFindCache.clear(); tmRows = {}; try { localStorage.removeItem('luma.m.rows'); } catch {}
-    toast('Ключ ' + K.name + ' сохранён'); closeSheet(); renderTab();
+    toast('Ключ ' + K.name + ' сохранён'); closeSheet(); refreshMobileSettings(); renderTab();
   };
-  $('#kdel', s)?.addEventListener('click', () => { delete S.secrets[name]; save(); tmFindCache.clear(); tmRows = {}; toast('Ключ удалён'); closeSheet(); renderTab(); });
+  $('#kdel', s)?.addEventListener('click', () => { delete S.secrets[name]; save(); tmFindCache.clear(); tmRows = {}; toast('Ключ удалён'); closeSheet(); refreshMobileSettings(); renderTab(); });
   setTimeout(() => $('#kin', s).focus(), 300);
 }
 
@@ -61,7 +77,7 @@ async function updCheck(silent) {
     UPD.at = Date.now();
     if (apk && semNewer(j.tag_name, UPD.cur)) {
       UPD.state = 'available'; UPD.version = String(j.tag_name).replace(/^v/i, ''); UPD.notes = String(j.body || '').replace(/[#*`>]/g, '').trim().slice(0, 500); UPD.url = apk.browser_download_url;
-      if (silent) toast('Доступно обновление Luma ' + UPD.version + ': Моё → Настройки');
+      if (silent) toast('Доступно обновление Luma ' + UPD.version + '. Откройте настройки.');
     } else UPD.state = 'none';
   } catch { UPD.state = silent ? 'idle' : 'error'; UPD.err = 'Не получилось проверить обновления. Проверьте интернет.'; }
   updPaint();
@@ -87,7 +103,7 @@ function updText() {
   if (s === 'none') return ['У вас последняя версия', `Luma ${cur} · проверено в ${new Date(UPD.at).toLocaleTimeString('ru', { hour: '2-digit', minute: '2-digit' })}`];
   return ['Обновления', `Luma ${cur} · нажмите, чтобы проверить`];
 }
-function updPaint() { const el = $('#updRow'); if (!el) return; const [h, sub] = updText(); $('div', el).innerHTML = `${esc(h)}<small>${esc(sub)}</small>`; el.dataset.act = UPD.state === 'available' || UPD.state === 'needperm' || (UPD.state === 'error' && UPD.url) ? 'updinstall' : 'updcheck'; }
+function updPaint() { const el = $('.mobile-settings-page:not(.out) #updRow'); if (!el) return; const [h, sub] = updText(); $('div', el).innerHTML = `${esc(h)}<small>${esc(sub)}</small>`; el.dataset.act = UPD.state === 'available' || UPD.state === 'needperm' || (UPD.state === 'error' && UPD.url) ? 'updinstall' : 'updcheck'; }
 
 /* ---------- синхронизация между устройствами ----------
    Первый раз устройства подключаются друг к другу по коду (и заодно получают общий ключ группы). Дальше все устройства группы
@@ -130,23 +146,15 @@ function adoptGroup(sy) {
   if (!S.group || sy.gid < S.group.id) { S.group = { id: sy.gid, key: sy.gkey }; save(); syServe(); }
 }
 function applyIncoming(plain, from, quiet) {
-  let obj; try { obj = JSON.parse(plain); } catch { syStatus('Получены повреждённые данные', 'bad'); return false; }
+  let obj; try { obj = JSON.parse(plain); if (!validMobileBackup(obj)) throw Error('FORMAT'); } catch { syStatus('Получены повреждённые данные', 'bad'); return false; }
   const before = syState();
   adoptGroup(obj.sync); adoptGoogle(obj);
   let r;try{r=mergeBackup(obj);}catch{syStatus('Не удалось безопасно принять данные AnimeOn. Обновите WebView.','bad');return false;} S.synced = Date.now(); save();
-  mergeDone(obj);
   try { NATIVE.syncUpdate(exportJson()); } catch {}
   tmFindCache.clear();
   const changed = syState() !== before;
   if (!quiet) syStatus(`Готово: данные получены от ${from || 'устройства'}. Избранное ${S.favs.length}, история ${S.history.length}${r.keys.length ? ', ключей ' + r.keys.length : ''}.`, 'ok');
   return changed;
-}
-/** «Досмотрено» едет вместе с резервной копией: объединяем списки серий. */
-function mergeDone(obj) {
-  const d = obj.data && obj.data.done; if (!d) return;
-  S.done = S.done || {};
-  for (const [k, arr] of Object.entries(d)) S.done[k] = [...new Set([...(S.done[k] || []), ...arr])];
-  save();
 }
 function syStatus(txt, cls) { SY.status = txt; const e = $('#syStatus'); if (e) { e.textContent = txt; e.className = 'sy-st ' + (cls || ''); } }
 
@@ -191,23 +199,24 @@ window.syncAfterPlay = () => { setTimeout(() => autoSync(false), 2500); setTimeo
 /* ---------- подключение нового устройства (по коду, один раз) ---------- */
 function openSync() {
   const pg = pushPage();
+  pg.classList.add('mobile-utility-page','mobile-sync-page');
   SY.code = String(1000 + Math.floor(Math.random() * 9000)); SY.found = []; SY.scanning = false; SY.busy = '';
   syServe();
   try { NATIVE.syncCode(SY.code); } catch {}
-  pg._onClose = () => { try { NATIVE.syncCode(''); } catch {} };
+  pg._onClose = () => { try { NATIVE.syncCode(''); } catch {} refreshMobileSettings(); };
   const hasG = !!S.group;
-  pg.innerHTML = `${backBtn()}<div class="mobile-catalog-head mobile-lists-head"><span>УСТРОЙСТВА LUMA</span><div><h1>Синхронизация</h1></div><p>История, избранное и прогресс на ваших устройствах.</p></div>
-    <h3 class="ph3">Google-аккаунт</h3><div id="syDrive">${driveBoxHtml()}</div>
-    <h3 class="ph3">Или в этой Wi-Fi сети</h3>
+  pg.innerHTML = `<header class="mobile-utility-bar"><button type="button" class="ib" data-back aria-label="Назад">${ico('back')}</button><h1>Синхронизация</h1></header>
+    <h2 class="ph3">Google Диск</h2><div id="syDrive">${driveBoxHtml()}</div>
+    <h2 class="ph3">Локальная сеть</h2>
     <div class="list" style="margin-bottom:6px"><button class="li" id="syNow">${ico('sync')}<div>Синхронизировать сейчас<small>${hasG ? 'С устройствами вашей группы в этой сети' : 'Сначала подключите хотя бы одно устройство'}</small></div></button></div>
     <div class="sy-st" id="syStatus" style="text-align:center;margin:10px 16px 14px">${esc(SY.status || (hasG ? 'Устройства группы обмениваются сами: при запуске, после просмотра и по кнопке' : ''))}</div>
-    <h3 class="ph3">Подключить новое устройство</h3>
-    <div class="sy"><small>Код этого устройства</small><b>${SY.code.split('').join(' ')}</b><p>На другом устройстве откройте настройки синхронизации, найдите этот телефон и введите код. Подключить устройства нужно только один раз.</p></div>
+    <h2 class="ph3">Подключить устройство</h2>
+    <div class="mobile-sync-card mobile-sync-code"><div><span>Код этого телефона</span><strong>${SY.code}</strong></div><p>Выберите этот телефон в Luma на другом устройстве и введите код.</p></div>
     <div class="list" style="margin-top:6px"><button class="li" id="syScan">${ico('refresh')}<div>Найти устройство<small>Если Luma запущена на ПК, ТВ или другом телефоне в этой сети</small></div></button></div><div id="syList" class="list" style="margin-top:10px"></div>
     <p class="about">Последняя синхронизация: ${esc(lastSyncText())}${S.group ? ' · группа ' + esc(S.group.id) : ''}</p>`;
   $('#syNow', pg).onclick = () => autoSync(true);
   $('#syScan', pg).onclick = () => { if (SY.scanning) return; SY.scanning = true; $('#syList', pg).innerHTML = '<div class="spin"></div>'; NATIVE.syncScan(); };
-  wireDriveBox(pg);
+  wireDriveBox($('#syDrive', pg));
 }
 window.lumaSyncFound = (json) => {
   SY.scanning = false; let list = []; try { list = JSON.parse(json); } catch {}
@@ -243,18 +252,18 @@ const DR = { connecting: false, busy: false, wipe: false, msg: '' };
 function driveBoxHtml() {
   let st = { connected: false, last: 0 };
   try { st = JSON.parse(NATIVE.driveState()); } catch {}
+  const status = `<p class="mobile-sync-status" id="drStatus" role="status">${esc(DR.msg)}</p>`;
   if (DR.connecting) {
-    return `<div class="sy"><small>Google-аккаунт</small><p>В браузере открылась страница входа Google: выберите аккаунт и нажмите «Разрешить». Потом вернитесь в Luma.</p></div>
-      <div class="list" style="margin-top:6px"><button class="li" id="drOpenAgain">${ico('globe')}<div>Открыть ещё раз<small>Начать вход заново</small></div></button><button class="li" id="drCancel">${ico('back')}<div>Отменить</div></button></div>`;
+    return `<div class="mobile-sync-card"><p>Завершите вход в браузере и вернитесь в Luma.</p>${status}</div>
+      <div class="list"><button class="li" id="drOpenAgain">${ico('globe')}<div>Открыть браузер ещё раз</div></button><button class="li" id="drCancel">${ico('back')}<div>Отменить вход</div></button></div>`;
   }
   if (!st.connected) {
-    return `<div class="sy"><small>Google-аккаунт · основной способ</small><p>История, избранное, прогресс серий и ключи сервисов хранятся в вашем Google Диске и синхронизируются сами — при запуске, после просмотра и по кнопке, из любой сети.</p></div>
-      <div class="list" style="margin-top:6px"><button class="li" id="drConnect">${ico('sync')}<div>Войти через Google</div></button></div>`;
+    return `<div class="list"><button class="li" id="drConnect">${ico('sync')}<div>Войти через Google<small>История и избранное на всех устройствах</small></div></button></div>${status}`;
   }
   const when = st.last ? new Date(st.last).toLocaleString('ru', { day: 'numeric', month: 'long', hour: '2-digit', minute: '2-digit' }) : 'ещё не было';
-  const av = `<span class="av"><i>${esc((st.name || 'G').trim().charAt(0).toUpperCase())}</i>${st.photo ? `<img src="${esc(st.photo)}" onerror="this.remove()">` : ''}</span>`;
-  return `<div class="sy who">${av}<div class="wh"><b>${esc(st.name || 'Google-аккаунт')}</b><span>${esc(st.email || 'Подключено')}</span></div><p>Последняя синхронизация: ${esc(when)}. Данные хранятся в вашем Google Диске.</p><p class="sy-st" id="drStatus">${esc(DR.msg)}</p></div>
-    <div class="list" style="margin-top:6px"><button class="li" id="drNow">${ico('sync')}<div>Синхронизировать сейчас</div></button><button class="li" id="drOffer">${ico('tv')}<div>Передать вход на ТВ<small>Телевизор в этой сети спросит подтверждение на экране</small></div></button><button class="li" id="drOff">${ico('back')}<div>Отключить</div></button><button class="li" id="drWipe">${ico('trash')}<div>${DR.wipe ? 'Нажмите ещё раз: удалить с Диска и отключить' : 'Удалить данные с Диска'}<small>Файл синхронизации будет удалён из вашего Google Диска</small></div></button></div>`;
+  const av = `<span class="av" aria-hidden="true"><i>${esc((st.name || 'G').trim().charAt(0).toUpperCase())}</i>${st.photo ? `<img src="${esc(st.photo)}" onerror="this.remove()" alt="">` : ''}</span>`;
+  return `<div class="mobile-sync-card mobile-sync-account">${av}<div><strong>${esc(st.name || 'Google-аккаунт')}</strong><span>${esc(st.email || 'Подключено')}</span></div><p>Последняя синхронизация: ${esc(when)}</p>${status}</div>
+    <div class="list"><button class="li" id="drNow">${ico('sync')}<div>Синхронизировать сейчас</div></button><button class="li" id="drOffer">${ico('tv')}<div>Передать вход на ТВ<small>Телевизор в этой сети спросит подтверждение на экране</small></div></button><button class="li" id="drOff">${ico('back')}<div>Отключить</div></button><button class="li" id="drWipe">${ico('trash')}<div>${DR.wipe ? 'Нажмите ещё раз: удалить с Диска и отключить' : 'Удалить данные с Диска'}<small>Файл синхронизации будет удалён из вашего Google Диска</small></div></button></div>`;
 }
 function wireDriveBox(pg) {
   $('#drConnect', pg) && ($('#drConnect', pg).onclick = driveConnect);
@@ -262,11 +271,11 @@ function wireDriveBox(pg) {
   $('#drCancel', pg) && ($('#drCancel', pg).onclick = () => { try { NATIVE.driveConnectCancel(); } catch {} DR.connecting = false; renderDriveBox(); });
   $('#drNow', pg) && ($('#drNow', pg).onclick = () => driveSyncNow());
   $('#drOffer', pg) && ($('#drOffer', pg).onclick = () => driveOffer(true));
-  $('#drOff', pg) && ($('#drOff', pg).onclick = () => { try { NATIVE.driveDisconnect(); } catch {} DR.msg = ''; DR.wipe = false; renderDriveBox(); });
+  $('#drOff', pg) && ($('#drOff', pg).onclick = () => { try { NATIVE.driveDisconnect(); } catch {} DR.busy = false; DR.msg = ''; DR.wipe = false; renderDriveBox(); });
   $('#drWipe', pg) && ($('#drWipe', pg).onclick = () => { if (!DR.wipe) { DR.wipe = true; renderDriveBox(); return; } DR.wipe = false; DR.msg = 'Удаляем файл с Диска…'; renderDriveBox(); try { NATIVE.driveDeleteRemote(); } catch {} });
 }
-function renderDriveBox() { const el = $('#syDrive'); if (!el) return; el.innerHTML = driveBoxHtml(); wireDriveBox(el.closest('.page') || document); }
-function driveConnect() { DR.connecting = true; DR.msg = ''; renderDriveBox(); try { NATIVE.driveConnectBrowser(); } catch {} }
+function renderDriveBox() { const el = $('.mobile-sync-page:not(.out) #syDrive'); if (!el) return; el.innerHTML = driveBoxHtml(); wireDriveBox(el); }
+function driveConnect() { DR.connecting = true; DR.msg = ''; renderDriveBox(); try { NATIVE.driveConnectBrowser(); } catch { DR.connecting = false; DR.msg = 'Не удалось открыть вход Google.'; renderDriveBox(); } }
 function driveOffer(manual) { if (manual) { DR.msg = 'Ищем ТВ в сети…'; const e = $('#drStatus'); if (e) e.textContent = DR.msg; } DR.manualOffer = !!manual; try { NATIVE.driveOffer(); } catch {} }
 window.lumaDriveOffered = (json) => {
   let r = []; try { r = JSON.parse(json); } catch {}
@@ -279,23 +288,29 @@ window.lumaDriveOffered = (json) => {
 window.lumaDriveConnected = (json) => {
   DR.connecting = false; let r = {}; try { r = JSON.parse(json); } catch {}
   if (r.error) { DR.msg = { NO_CREDS: 'Не настроены ключи Google в этой сборке.', DEVICE: 'Не получилось начать вход, попробуйте ещё раз.', NETWORK: 'Нет связи с Google.' }[r.error] || 'Вход не удался.'; renderDriveBox(); return; }
+  DR.msg = ''; renderDriveBox(); refreshMobileSettings();
   toast('Google-аккаунт подключён'); driveSyncNow(); setTimeout(() => driveOffer(false), 2500);
 };
 function driveSyncNow() {
   if (DR.busy) return; DR.busy = true;
   const el = $('#drStatus'); if (el) el.textContent = 'Синхронизируем…';
-  try { NATIVE.driveFetchRemote(); } catch { DR.busy = false; }
+  try { NATIVE.driveFetchRemote(); } catch { driveFinish('NETWORK'); }
 }
 window.lumaDriveRemote = (json) => {
-  let r = {}; try { r = JSON.parse(json); } catch {}
-  if (r.error) { driveFinish(r.error); return; }
-  if (r.data) { try { const obj = JSON.parse(r.data); if (obj.secrets) delete obj.secrets.google; mergeBackup(obj); mergeDone(obj); } catch { driveFinish('MERGE');return; } }
+  if (!DR.busy) return;
+  let r; try { r = JSON.parse(json); } catch { driveFinish('MERGE'); return; }
+  if (!r?.ok) { driveFinish(r?.error || 'NETWORK'); return; }
+  if (Object.hasOwn(r,'data')) {
+    try { const obj = JSON.parse(r.data); if (obj?.secrets) delete obj.secrets.google; mergeBackup(obj); }
+    catch { driveFinish('MERGE'); return; }
+    refreshUi();
+  }
   try { const o = JSON.parse(exportJson()); o.secrets = syncSecrets(false); delete o.sync; NATIVE.driveUpload(JSON.stringify(o)); } catch { driveFinish('NETWORK'); }
 };
-window.lumaDriveUploaded = (json) => { let r = {}; try { r = JSON.parse(json); } catch {} driveFinish(r.error); };
+window.lumaDriveUploaded = (json) => { if (!DR.busy) return; let r = {}; try { r = JSON.parse(json); } catch {} driveFinish(r.ok ? undefined : (r.error || 'NETWORK')); };
 function driveFinish(err) {
   DR.busy = false;
-  DR.msg = err ? ({ NO_AUTH: 'Сессия истекла, войдите заново.', NETWORK: 'Нет связи с Google.' }[err] || 'Не получилось синхронизировать.') : 'Готово · ' + new Date().toLocaleTimeString('ru', { hour: '2-digit', minute: '2-digit' });
+  DR.msg = err ? ({ NO_AUTH: 'Сессия истекла, войдите заново.', NETWORK: 'Нет связи с Google.', MERGE: 'Не удалось прочитать копию Luma на Google Диске.' }[err] || 'Не получилось синхронизировать.') : 'Готово · ' + new Date().toLocaleTimeString('ru', { hour: '2-digit', minute: '2-digit' });
   renderDriveBox();
   if (!err) { refreshUi(); toastSync('Синхронизация завершена'); }
 }
@@ -313,25 +328,59 @@ document.addEventListener('visibilitychange', () => { if (document.visibilitySta
 setInterval(() => { if (document.visibilityState === 'visible') driveAutoSync(); }, 5 * 60 * 1000);
 
 /* ---------- экран настроек ---------- */
+function openMobileSettings() {
+  if (PG.at(-1)?.classList.contains('mobile-settings-page')) return;
+  const opener = $('[data-toolbar-settings]');
+  const page = pushPage();
+  page.classList.add('mobile-utility-page', 'mobile-settings-page');
+  page.innerHTML = `<header class="mobile-utility-bar"><button type="button" class="ib" data-back aria-label="Назад">${ico('back')}</button><h1>Настройки</h1></header><div class="mobile-settings"></div>`;
+  if (opener) page._opener = opener;
+  refreshMobileSettings();
+  $('[data-back]', page).focus({ preventScroll:true });
+}
+function refreshMobileSettings() {
+  const host = $('.mobile-settings-page:not(.out) .mobile-settings');
+  if (!host) return;
+  host.innerHTML = settingsHtml();
+  bindSettings(host);
+  updPaint();
+}
 function settingsHtml() {
   const sec = S.secrets || {};
-  const keyRow = (k) => `<button class="li" data-key="${k}">${ico('key')}<div>${esc(KEYS[k].name)}<small>${sec[k] ? 'Ключ задан' : k === 'tmdb' ? 'Общий ключ Luma (можно ввести свой)' : 'Не задан'} · ${esc(KEYS[k].use)}</small></div></button>`;
+  const servicePurpose = {tmdb:'Каталог, постеры и актёры',omdb:'Rotten Tomatoes и Metacritic',mdblist:'Подборки MDBList',trakt:'Подборки Trakt'};
+  const keyRow = k => `<button type="button" class="li" data-key="${k}">${ico('key')}<div>${esc(KEYS[k].name)}<small>${esc(servicePurpose[k])}</small></div><span class="mobile-setting-meta">${sec[k] ? 'Подключено' : k === 'tmdb' ? 'Общий ключ' : 'Ввести'}</span></button>`;
   const [uh, us] = updText();
   const ao = animeOnStatus();
-  return `<h3 class="ph3" style="padding-left:0">Сервисы</h3><div class="list" style="padding:0"><button class="li" id="aoRow">${ico('key')}<div>AnimeOn<small>${ao.connected ? 'Подключено: '+esc(ao.email || 'аккаунт') : 'Вход для просмотра · инструкция внутри'}</small></div></button>${['tmdb', 'omdb', 'mdblist', 'trakt'].map(keyRow).join('')}</div>
-    <h3 class="ph3" style="padding-left:0;margin-top:14px">Данные</h3><div class="list" style="padding:0">
-      <button class="li" id="syncRow">${ico('sync')}<div>Синхронизация<small>${S.group ? 'Группа устройств подключена' : 'Не подключено'} · последняя: ${esc(lastSyncText())}</small></div></button>
-      <button class="li" id="clr">${ico('trash')}<div>Очистить историю<small>Список «Продолжить просмотр» и отметки серий</small></div></button></div>
-    <h3 class="ph3" style="padding-left:0;margin-top:14px">Приложение</h3><div class="list" style="padding:0">
-      <button class="li" id="updRow" data-act="updcheck">${ico('info')}<div>${esc(uh)}<small>${esc(us)}</small></div></button><button class="li" id="licensesRow">${ico('info')}<div>Открытые лицензии<small>Сведения о сторонних компонентах</small></div></button></div>
-    <p class="about" style="padding-left:0">Luma для телефона ${esc(NATIVE ? NATIVE.version() : '')} · github.com/dmitrykirsh/luma-mobile</p>`;
+  let driveConnected = false;
+  try { driveConnected = !!JSON.parse(NATIVE?.driveState() || '{}').connected; } catch {}
+  const syncStatus = ['Google Диск' + (driveConnected ? ' подключён' : ' не подключён'), 'Wi‑Fi' + (S.group ? ' подключён' : ' не подключён')].join(' · ');
+  return `<section class="mobile-settings-group"><h2>Устройства и данные</h2><div class="list">
+      <button type="button" class="li" id="syncRow">${ico('sync')}<div>Синхронизация<small>${esc(syncStatus)}</small></div><i aria-hidden="true">›</i></button>
+      <button type="button" class="li" id="clr">${ico('trash')}<div>Очистить историю<small>Записи в «Продолжить просмотр»</small></div><i aria-hidden="true">›</i></button></div></section>
+    <section class="mobile-settings-group"><h2>Главная</h2><div class="list"><button type="button" class="li" id="homePersonal" role="switch" aria-label="Подборки из библиотеки на главной" aria-checked="${mobilePersonalHomeEnabled()}">${ico('heart')}<div>Подборки из библиотеки<small>Непросмотренное и даты новых серий</small></div><span class="mobile-setting-switch" aria-hidden="true"></span></button></div></section>
+    <section class="mobile-settings-group"><h2>Аккаунты и сервисы</h2><div class="list"><button type="button" class="li" id="aoRow">${ico('key')}<div>AnimeOn<small>${ao.connected ? esc(ao.email || 'Аккаунт') : 'Вход для просмотра'}</small></div><span class="mobile-setting-meta">${ao.connected ? 'Подключено' : 'Войти'}</span></button>${['tmdb', 'omdb', 'mdblist', 'trakt'].map(keyRow).join('')}</div></section>
+    <section class="mobile-settings-group"><h2>Приложение</h2><div class="list"><button type="button" class="li" id="updRow" data-act="updcheck">${ico('refresh')}<div>${esc(uh)}<small>${esc(us)}</small></div><i aria-hidden="true">›</i></button><button type="button" class="li" id="licensesRow">${ico('info')}<div>Открытые лицензии</div><i aria-hidden="true">›</i></button></div></section>
+    <p class="mobile-settings-version">Luma для Android ${esc(NATIVE?.version() || '')}</p>`;
 }
-function clearViewingHistory(){S.history.forEach(h=>goneMark('h',h.id));S.history=[];S.progress={};S.seen={};S.done={};if(S.extra?.syncForeign)S.extra.syncForeign.sourceHistory={};save();}
+function clearViewingHistory() {
+  S.history.forEach(item => goneMark('h', item.id));
+  S.history = [];
+  for (const key of Object.keys(S.progress)) if (/^(?:vk|rutube)~/.test(key)) delete S.progress[key];
+  if (S.extra?.syncForeign) S.extra.syncForeign.sourceHistory = {};
+  save();
+}
 function bindSettings(root) {
   $('#aoRow',root).onclick = animeOnDialog;
   $$('[data-key]', root).forEach((b) => (b.onclick = () => keyDlg(b.dataset.key)));
   $('#syncRow', root).onclick = openSync;
-  $('#clr', root).onclick = () => {const sheet=openSheet('<h3>Очистить историю?</h3><p class="sub">Будут удалены история просмотра, прогресс и отметки серий на этом устройстве.</p><div class="dbtns"><button class="btn" data-clear-cancel>Отмена</button><button class="btn primary" data-clear-confirm>Очистить</button></div>');$('[data-clear-cancel]',sheet).onclick=closeSheet;$('[data-clear-confirm]',sheet).onclick=()=>{clearViewingHistory();closeSheet();toast('История очищена');};};
+  $('#homePersonal',root).onclick = e => {
+    const enabled = !mobilePersonalHomeEnabled();
+    try { localStorage.setItem('luma.m.personalHome', enabled ? '1' : '0'); }
+    catch { toast('Не удалось сохранить настройку'); return; }
+    e.currentTarget.setAttribute('aria-checked', String(enabled));
+    if (tab === 'home') refreshUi();
+  };
+  $('#clr', root).onclick = () => {const sheet=openSheet('<h3>Очистить историю?</h3><p class="sub">Из списка «Продолжить просмотр» исчезнут все записи.</p><div class="dbtns"><button class="btn" data-clear-cancel>Отмена</button><button class="btn primary" data-clear-confirm>Очистить</button></div>');$('[data-clear-cancel]',sheet).onclick=closeSheet;$('[data-clear-confirm]',sheet).onclick=()=>{clearViewingHistory();refreshUi();closeSheet();toast('История очищена');};};
   $('#licensesRow', root).onclick = async()=>{const sheet=openSheet('<h3>Открытые лицензии</h3><p class="sub">ByeDPI · hufrea · MIT</p><pre class="mobile-license">Загрузка…</pre><button class="btn" data-license-close>Закрыть</button>');$('[data-license-close]',sheet).onclick=closeSheet;try{const r=await fetch('licenses/byedpi.txt');if(!r.ok)throw Error();const text=await r.text();if(sheet.isConnected)$('.mobile-license',sheet).textContent=text;}catch{if(sheet.isConnected)$('.mobile-license',sheet).textContent='Не удалось загрузить лицензию.';}};
   $('#updRow', root).onclick = (e) => { const a = e.currentTarget.dataset.act; if (a === 'updinstall') updInstall(); else updCheck(false); };
 }

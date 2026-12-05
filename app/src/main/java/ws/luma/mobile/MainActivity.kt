@@ -36,6 +36,7 @@ import org.json.JSONObject
  */
 class MainActivity : Activity() {
     private val animeOn by lazy { AnimeOnAuth(this) }
+    private var googleOverview: GoogleOverview? = null
     private val youtubeProxyLock = Any()
     private var youtubeProxy: Process? = null
     private var youtubeProxyGeneration = 0
@@ -129,6 +130,16 @@ class MainActivity : Activity() {
             addJavascriptInterface(Bridge(), "Native")
         }
         if (WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)) {
+            WebViewCompat.addWebMessageListener(web, "LumaGoogleSearch", setOf("https://liftw.ws")) { _, message, _, isMainFrame, _ ->
+                if (isMainFrame) {
+                    val request = runCatching { JSONObject(message.data ?: "") }.getOrNull()
+                    val id = request?.optInt("id") ?: 0
+                    if (id > 0) when (request?.optString("action")) {
+                        "search" -> googleOverview?.search(id, request.optString("query"))
+                        "cancel" -> googleOverview?.cancel(id)
+                    }
+                }
+            }
             WebViewCompat.addWebMessageListener(web, "LumaAnimeOnSecret", setOf("https://liftw.ws")) { _, message, _, isMainFrame, reply ->
                 if (isMainFrame) try {
                     val req=JSONObject(message.data ?: "{}"); val response=JSONObject().put("id",req.optInt("id"))
@@ -143,6 +154,9 @@ class MainActivity : Activity() {
         }
         WebView.setWebContentsDebuggingEnabled(true)
         rootLayout = FrameLayout(this).apply { setBackgroundColor(Color.BLACK); addView(web, FrameLayout.LayoutParams(-1, -1)) }
+        googleOverview = GoogleOverview(this, rootLayout) { id, result ->
+            js("window.lumaGoogleOverviewResult?.($id,${JSONObject.quote(result.toString())})")
+        }
         setContentView(rootLayout)
         np = NativePlayer(this, rootLayout) { code -> js(code) }
         syncNet = SyncNet { code -> js(code) }
@@ -173,7 +187,15 @@ class MainActivity : Activity() {
     }
     override fun onResume() { super.onResume(); if (::web.isInitialized) js("window.lumaReminderPermissionChanged?.()") }
 
-    override fun onDestroy() { hideYoutubeCustomView(); stopYoutubeProxy(); try { np.stop(); syncNet.stopResponder(); syncSrv?.stop() } catch (_: Exception) {}; web.destroy(); super.onDestroy() }
+    override fun onDestroy() {
+        googleOverview?.cancel()
+        googleOverview = null
+        hideYoutubeCustomView()
+        stopYoutubeProxy()
+        try { np.stop(); syncNet.stopResponder(); syncSrv?.stop() } catch (_: Exception) {}
+        web.destroy()
+        super.onDestroy()
+    }
 
     private fun stopYoutubeProxy() {
         synchronized(youtubeProxyLock) { youtubeProxyGeneration++; youtubeProxy?.destroy(); youtubeProxy = null }
@@ -217,30 +239,6 @@ class MainActivity : Activity() {
         @JavascriptInterface fun remindersOpenExactSettings() { runOnUiThread { if (Build.VERSION.SDK_INT >= 31) { try { startActivity(Intent(android.provider.Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM, Uri.parse("package:$packageName"))) } catch (_: Exception) {} } } }
         @JavascriptInterface fun remindersOpenSettings() { runOnUiThread { try { val i = if (Build.VERSION.SDK_INT >= 26) Intent(android.provider.Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(android.provider.Settings.EXTRA_APP_PACKAGE, packageName) else Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$packageName")); startActivity(i) } catch (_: Exception) { try { startActivity(Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$packageName"))) } catch (_: Exception) {} } } }
         @JavascriptInterface fun remindersRequestPermission() { runOnUiThread { if (Build.VERSION.SDK_INT >= 33 && checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) != android.content.pm.PackageManager.PERMISSION_GRANTED) requestPermissions(arrayOf(android.Manifest.permission.POST_NOTIFICATIONS), 7391) } }
-        @JavascriptInterface fun searchTwitch(search: String, requestId: Int) {
-            val text = search.trim().take(100)
-            if (text.length < 3) { js("window.mobileTwitchSearchResolved && window.mobileTwitchSearchResolved($requestId,[])"); return }
-            Thread {
-                val output = org.json.JSONArray()
-                var failed = false
-                try {
-                    val conn = java.net.URL("https://gql.twitch.tv/gql").openConnection() as java.net.HttpURLConnection
-                    conn.requestMethod = "POST"; conn.connectTimeout = 10000; conn.readTimeout = 10000; conn.doOutput = true
-                    conn.setRequestProperty("Client-ID", "kimne78kx3ncx6brgo4mv6wki5h1ko"); conn.setRequestProperty("Content-Type", "application/json")
-                    val query = "query(\$q:String!){searchStreams(userQuery:\$q,first:40){edges{node{title viewersCount broadcaster{login displayName profileImageURL(width:70)} game{name}}}}}"
-                    val body = JSONObject().put("query", query).put("variables", JSONObject().put("q", text)).toString()
-                    conn.outputStream.use { it.write(body.toByteArray(Charsets.UTF_8)) }
-                    val edges = JSONObject(conn.inputStream.bufferedReader().use { it.readText() }).optJSONObject("data")?.optJSONObject("searchStreams")?.optJSONArray("edges") ?: throw IllegalStateException("Missing Twitch results")
-                    if (edges != null) for (i in 0 until minOf(edges.length(), 40)) {
-                        val item = edges.optJSONObject(i)?.optJSONObject("node") ?: continue; val b = item.optJSONObject("broadcaster") ?: continue
-                        val id=b.optString("login"); if (!id.matches(Regex("[A-Za-z0-9_]{3,25}"))) continue
-                        output.put(JSONObject().put("id",id).put("name",b.optString("displayName").take(100)).put("title",item.optString("title").take(250)).put("image",b.optString("profileImageURL")).put("game",item.optJSONObject("game")?.optString("name") ?: "").put("viewers",item.optInt("viewersCount")))
-                    }
-                    conn.disconnect()
-                } catch (_: Exception) { failed = true }
-                js("window.mobileTwitchSearchResolved && window.mobileTwitchSearchResolved($requestId," + output.toString() + "," + failed + ")")
-            }.start()
-        }
         @JavascriptInterface fun version(): String = try { packageManager.getPackageInfo(packageName, 0).versionName ?: "?" } catch (_: Exception) { "?" }
         @JavascriptInterface fun takeLink(): String { val l = pendingLink; pendingLink = ""; return l }
         @JavascriptInterface fun exit() { runOnUiThread { finish() } }

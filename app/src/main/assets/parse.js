@@ -26,9 +26,9 @@ function npParse(html) {
   const tk = html.match(/var lok = 1, (\w+)= "(\w+)"/), tok = tk ? tk[2] : '';
   const fix = (u) => (u ? u + (tok ? '&' + tok : '') : '');   // страница дописывает этот ключ ко всем адресам потоков
   const out = { title: (html.match(/<title>([^<]*)<\/title>/) || [])[1] || '', seasons: null, movie: null };
-  const sIdx = html.indexOf('seasons:[');
-  if (sIdx >= 0) {
-    const raw = jsonAt(html, sIdx + 'seasons:'.length, '[', ']');
+  const seasonsMatch = /\bseasons\s*:\s*\[/.exec(html);
+  if (seasonsMatch) {
+    const raw = jsonAt(html, seasonsMatch.index + seasonsMatch[0].length - 1, '[', ']');
     if (raw) { try { out.seasons = JSON.parse(raw); } catch {} }
     if (out.seasons) for (const s of out.seasons) if (s.episodes) s.episodes.sort((x, y) => Number(x.episode) - Number(y.episode));   // серии иногда приходят вперемешку
     if (out.seasons) for (const s of out.seasons) for (const e of s.episodes || []) { e.hls = fix(e.hls); e.dasha = fix(e.dasha); e.dash = fix(e.dash); e.prev = e.preview && e.preview.src ? parsePreview(JSON.stringify(e.preview)) : null; }
