@@ -1,7 +1,5 @@
 (function () {
 'use strict';
-
-// Runs in the isolated preload for the embedded Google results page.
 function readOverviewPage() {
   if (location.origin !== 'https://www.google.com' || location.pathname !== '/search') return null;
   if (document.querySelector('#captcha-form, form[action^="/sorry/"]')) return { blocked: true };
@@ -14,7 +12,11 @@ function readOverviewPage() {
     visible(element) && /^(?:Обзор от ИИ|AI Overview)$/iu.test(plain(element.innerText)) &&
     element.closest('.CKgc1d'));
   const overviewBody = overviewHeading?.closest('.CKgc1d');
-  if (!overviewBody) return null;
+  if (!overviewBody) {
+    const search_blocks = [...document.querySelectorAll('h3')].filter(visible).slice(0, 12)
+      .map(element => plain(element.innerText)).filter(Boolean);
+    return search_blocks.length ? { present: false, text_blocks: [], search_blocks } : null;
+  }
 
   const answerArea = overviewBody.querySelector('.pWvJNd') || overviewBody;
   const content = [...answerArea.querySelectorAll('.mZJni')].find(visible) || answerArea;
@@ -58,6 +60,7 @@ function readOverviewPage() {
   }
   return { present: true, text_blocks: hasAnswer ? text_blocks : [] };
 }
+
 const MAX_FILMS = 10;
 const MAX_ANSWER = 12000;
 const MAX_DESCRIPTION = 500;
@@ -128,8 +131,9 @@ function parseTitle(text) {
   const title = (quoted ? quoted[1] || quoted[2] || quoted[3] || quoted[4] : name).trim();
   if (!/\p{L}/u.test(title) || (!quoted && (/[«»"“”„]/u.test(title) || PROSE_PREFIX.test(title))) ||
       title.split(' ').length > 16) return null;
-  const original = String(alternate || '').trim();
-  return { title, original, year, description: tail.replace(SEPARATOR, '').trim() };
+  const season = /^(?:[1-9]\d?\s*[-–]?\s*(?:й|я|е)?\s*сезон|сезон\s*[1-9]\d?)$/iu.test(String(alternate || '').trim());
+  const original = season ? '' : String(alternate || '').trim();
+  return { title, original, year, description: tail.replace(SEPARATOR, '').trim() || (season ? String(alternate).trim() : '') };
 }
 
 function filmEntries(lines) {
@@ -172,27 +176,34 @@ function parseOverview(overview) {
     }
   }
 
-  return {
-    answer: (structured.length ? structured : markdown).map(line => line.text).join('\n\n').slice(0, MAX_ANSWER),
-    films: [...descriptions.values()].slice(0, MAX_FILMS)
-  };
+  const answer = (structured.length ? structured : markdown).map(line => line.text).join('\n\n').slice(0, MAX_ANSWER);
+  const films = [...descriptions.values()].slice(0, MAX_FILMS);
+  // Character-identification answers often name one work in prose without a year.
+  // Treat these as search candidates, never as confirmed catalog identities.
+  const candidates = [];
+  if (!films.length) {
+    const pattern = /(?:аниме|сериал[ае]?|фильм[ае]?)\s+(?:«([^»\n]{2,100})»|"([^"\n]{2,100})"|([\p{L}\p{N}][\p{L}\p{N}\s:!'-]{1,80}?)(?=\s*\(|[,.!?]|$))/giu;
+    for (const match of answer.matchAll(pattern)) {
+      const title = (match[1] || match[2] || match[3] || '').trim();
+      if (title && !/^(?:про|в жанре|вышел|вышла|это|где|о том)(?:\s|$)/iu.test(title) && !candidates.some(item => comparableTitle(item) === comparableTitle(title))) candidates.push(title);
+      if (candidates.length >= 5) break;
+    }
+    // Overview prose may list titles in quotes without repeating “anime” or “film”.
+    // They still have to match an unambiguous catalogue entry before display.
+    for (const match of answer.matchAll(/«([^»\n]{2,100})»/gu)) {
+      const title = match[1].trim();
+      if (!candidates.some(item => comparableTitle(item) === comparableTitle(title))) candidates.push(title);
+      if (candidates.length >= 8) break;
+    }
+  }
+  return candidates.length ? { answer, films, candidates } : { answer, films };
 }
+
 const snapshot = readOverviewPage();
 if (!snapshot || snapshot.blocked) return snapshot;
-if (!window.__lumaGoogleExpanded) {
-  const expand = [...document.querySelectorAll('[aria-expanded="false"][aria-label]')].find(element =>
-    /^(?:Развернуть краткий пересказ от ИИ|Expand AI Overview)$/iu.test(element.getAttribute('aria-label')) &&
-    element.getClientRects().length > 0);
-  if (expand) {
-    window.__lumaGoogleExpanded = true;
-    expand.click();
-    return { present: true };
-  }
-}
-if ([...document.querySelectorAll('[role="progressbar"]')].some(element =>
-  /^(?:Генерация|Generating)$/iu.test(element.getAttribute('aria-label') || '') && element.getClientRects().length > 0)) {
-  return { present: true };
-}
-const overview = parseOverview(snapshot);
-return { present: true, text: Boolean(snapshot.text_blocks.length), films: overview.films };
+if (snapshot.present === false) { const p = parseOverview({text_blocks:(snapshot.search_blocks || []).map(answer => ({answer}))}); return {present:false, candidates:p.candidates || [], source:'results'}; }
+if (!window.__lumaGoogleExpanded) { const expand=[...document.querySelectorAll('[aria-expanded="false"][aria-label]')].find(e=>/^(?:Развернуть краткий пересказ от ИИ|Expand AI Overview)$/iu.test(e.getAttribute('aria-label')) && e.getClientRects().length>0); if(expand){window.__lumaGoogleExpanded=true;expand.click();return {present:true};} }
+if ([...document.querySelectorAll('[role="progressbar"]')].some(e=>/^(?:Генерация|Generating)$/iu.test(e.getAttribute('aria-label')||'') && e.getClientRects().length>0)) return {present:true};
+const overview=parseOverview(snapshot);
+return {present:true,text:Boolean(snapshot.text_blocks.length),films:overview.films,candidates:overview.candidates||[]};
 })()

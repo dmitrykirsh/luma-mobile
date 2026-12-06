@@ -1,6 +1,8 @@
 package ws.luma.mobile
 
 import android.app.Activity
+import android.content.Context
+import androidx.media3.exoplayer.DefaultRenderersFactory
 import android.graphics.Color
 import android.net.Uri
 import android.os.Handler
@@ -19,6 +21,8 @@ import androidx.media3.common.Tracks
 import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.datasource.okhttp.OkHttpDataSource
 import androidx.media3.exoplayer.DefaultLoadControl
+import androidx.media3.exoplayer.audio.AudioSink
+import androidx.media3.exoplayer.audio.DefaultAudioSink
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.hls.HlsDataSourceFactory
 import androidx.media3.exoplayer.hls.HlsMediaSource
@@ -39,6 +43,7 @@ import java.util.concurrent.atomic.AtomicBoolean
 @androidx.annotation.OptIn(markerClass = [androidx.media3.common.util.UnstableApi::class])
 class NativePlayer(private val activity: Activity, private val root: FrameLayout, private val js: (String) -> Unit) {
     private var player: ExoPlayer? = null
+    private val cinemaAudio = CinemaAudioProcessor()
     private val handler = Handler(Looper.getMainLooper())
     private var view: PlayerView? = null
     private var gen = 0
@@ -112,6 +117,11 @@ class NativePlayer(private val activity: Activity, private val root: FrameLayout
         fun itemAt(i: Int) = MediaItem.Builder().setUri(urlList[i]).setSubtitleConfigurations(subsList).build()
         val item = itemAt(0)
         val reserve = o.optBoolean("animeReserve")
+        val liftGuard = o.optBoolean("liftGuard")
+        if (liftGuard) {
+            PromoGuard.reset()
+            PromoGuard.onWait = { js("window.npEvent && window.npEvent('promo')") }
+        }
         val load = DefaultLoadControl.Builder().setBufferDurationsMs(20000, 60000, if (reserve) 1000 else 1500, 3000).build()
         val mediaSources = if (reserve) {
             val headers = mapOf("Referer" to referer)
@@ -131,9 +141,20 @@ class NativePlayer(private val activity: Activity, private val root: FrameLayout
             val http = DefaultHttpDataSource.Factory().setUserAgent(userAgent)
                 .setAllowCrossProtocolRedirects(true).setConnectTimeoutMs(12000).setReadTimeoutMs(20000)
             if (referer.isNotEmpty()) http.setDefaultRequestProperties(mapOf("Referer" to referer))
-            DefaultMediaSourceFactory(http)
+            val policy = object : androidx.media3.exoplayer.upstream.DefaultLoadErrorHandlingPolicy() {
+                override fun getRetryDelayMsFor(info: androidx.media3.exoplayer.upstream.LoadErrorHandlingPolicy.LoadErrorInfo): Long {
+                    val promo = generateSequence(info.exception as Throwable?) { it.cause }.any { it is PromoSegmentUnavailable || it is PromoVerificationUnavailable }
+                    return if (promo) C.TIME_UNSET else super.getRetryDelayMsFor(info)
+                }
+            }
+            if (liftGuard) DefaultMediaSourceFactory(PromoGuardFactory(http, activity)).setLoadErrorHandlingPolicy(policy)
+            else DefaultMediaSourceFactory(http)
         }
-        val p = ExoPlayer.Builder(activity).setMediaSourceFactory(mediaSources).setLoadControl(load).build()
+        val renderers = object : DefaultRenderersFactory(activity) {
+            override fun buildAudioSink(context: Context, enableFloatOutput: Boolean, enableAudioOutputPlaybackParams: Boolean): AudioSink =
+                DefaultAudioSink.Builder(context).setAudioProcessors(arrayOf(cinemaAudio)).setEnableFloatOutput(false).build()
+        }
+        val p = ExoPlayer.Builder(activity, renderers).setMediaSourceFactory(mediaSources).setLoadControl(load).build()
         p.trackSelectionParameters = p.trackSelectionParameters.buildUpon()
             .setPreferredAudioLanguage("ru").setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true).build()   // субтитры выключены, пока не выбрали
         p.addListener(object : Player.Listener {
@@ -149,6 +170,17 @@ class NativePlayer(private val activity: Activity, private val root: FrameLayout
             }
             override fun onPlayerError(e: PlaybackException) {
                 if (myGen != gen) return
+                if (generateSequence(e as Throwable?) { it.cause }.any { it is PromoVerificationUnavailable }) {
+                    js("window.npEvent && window.npEvent('promoVerificationError')")
+                    return
+                }
+                if (generateSequence(e as Throwable?) { it.cause }.any { it is PromoSegmentUnavailable }) {
+                    js("window.npEvent && window.npEvent('promoRetry')")
+                    handler.postDelayed({
+                        if (myGen == gen && player === p) p.prepare()
+                    }, 5000)
+                    return
+                }
                 if (urlIdx + 1 < urlList.size) {   // например, телевизор не смог запустить видео VP9: пробуем следующий поток
                     urlIdx++
                     val pos = (player?.currentPosition ?: 0L)
@@ -193,6 +225,8 @@ class NativePlayer(private val activity: Activity, private val root: FrameLayout
     } catch (_: Exception) { false }
 
     fun cmd(name: String, arg: Double) {
+        if (name == "cinemaNight") { cinemaAudio.night = arg > 0.5; return }
+        if (name == "cinemaBoost") { cinemaAudio.boost = arg.toFloat().coerceIn(1f, 2f); return }
         val p = player ?: return
         when (name) {
             "toggle" -> p.playWhenReady = !p.playWhenReady

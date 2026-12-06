@@ -82,7 +82,7 @@ function chooseAnimeOnExact(recommendation, candidates) {
     let sameTitle = false, samePart = false, conflictingPart = false;
     for (const { normalized, part } of names) {
       for (const alias of aliases) {
-        if (normalized === norm(alias)) sameTitle = true;
+        if (normalized === norm(alias) || (normalized.length >= 8 && norm(alias).startsWith(normalized + ' ') && String(alias).slice(0, String(alias).indexOf(':')).trim() && norm(String(alias).split(':')[0]) === normalized)) sameTitle = true;
         if (type !== 7 || !part) continue;
         const candidatePart = partTitle(alias);
         if (!candidatePart || part.series !== candidatePart.series) continue;
@@ -209,6 +209,33 @@ function chooseAnimeOnExact(recommendation, candidates) {
     }));
   }
 
-  window.lumaGoogleFilms = { request, cancel, match, messages };
+  async function matchCandidates(titles, query, sources) {
+    const output = [], seen = new Set(), animeIds = new Set();
+    const hint = /сериал/iu.test(query) ? 'tv' : /фильм/iu.test(query) ? 'movie' : '';
+    for (let i = 0; i < titles.length; i += 2) {
+      const batch = await Promise.all(titles.slice(i, i + 2).map(async title => {
+        const wanted = norm(title);
+        const [anime, ...media] = await Promise.all([
+          within(() => sources.anime(title), 7000, []),
+          ...(['movie','tv'].filter(kind => !hint || kind === hint).map(kind => within(async () => {
+            const data = await sources.tmdb('/search/' + kind, {query:title, include_adult:'false'});
+            return (data?.results || []).filter(item => !item.adult).map(item => ({item,kind,exact:[item.title,item.name,item.original_title,item.original_name].some(name => norm(name) === wanted)}));
+          },7000,[])))
+        ]);
+        const matches = (Array.isArray(anime) ? anime : []).filter(item => item.slug && [item.title,item.titleOrig].some(name => norm(name) === wanted));
+        if (matches.length === 1) {
+          const entry = matches[0], kind = Number(entry.type) === 7 ? 'tv' : 'movie';
+          const plausible = media.flat().filter(x => x.kind === kind && Number(String(x.item.first_air_date || x.item.release_date || '').slice(0,4)) === Number(entry.year) && (x.item.genre_ids || []).includes(16) && (x.item.original_language === 'ja' || (x.item.origin_country || []).includes('JP')));
+          if (plausible.length === 1) animeIds.add(kind + ':' + plausible[0].item.id);
+          return {card:sources.animeCard(entry),key:null};
+        }
+        const exact = media.flat().filter(x => x.exact);
+        return !matches.length && exact.length === 1 ? {card:sources.tmdbCard(exact[0].item, exact[0].kind),key:exact[0].kind + ':' + exact[0].item.id} : null;
+      }));
+      for (const entry of batch) if (entry?.card && !seen.has(String(entry.card.id))) { seen.add(String(entry.card.id)); output.push(entry); }
+    }
+    return output.filter(entry => !entry.key || !animeIds.has(entry.key)).map(entry => entry.card);
+  }
+  window.lumaGoogleFilms = { request, cancel, match, matchCandidates, messages };
 
 })();

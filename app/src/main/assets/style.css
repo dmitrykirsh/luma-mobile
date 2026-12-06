@@ -702,3 +702,22 @@ html{scrollbar-width:none}
 .mobile-person-filters{display:grid;gap:8px;margin:0 16px 12px}
 .mobile-person-filter-group{display:flex;flex-wrap:wrap;gap:6px}
 .mobile-person-filter-group .chip{min-height:44px;height:auto;padding:4px 12px;border-radius:10px}
+
+.ao-character-card{display:flex;flex-direction:column;align-items:stretch;justify-content:flex-start}
+.ao-character-art{background:#1a171d url("character-missing.png") center/cover no-repeat}
+.ao-character-art>span{font-size:10px;line-height:1.2;padding:4px 6px;background:#101116cc;border-radius:5px;color:#f2dce2}
+
+.ao-character-art img{transform:scale(1.035)}
+
+.ao-character-sheet{display:grid;grid-template-columns:minmax(90px,32%) minmax(0,1fr);gap:16px;align-items:start;margin-bottom:16px}
+.ao-character-sheet-art{position:relative;aspect-ratio:2/3;overflow:hidden;border-radius:10px;background:#1a171d url("character-missing.png") center/cover no-repeat}
+.ao-character-sheet-art span{position:absolute;bottom:7px;left:4px;right:4px;text-align:center;font-size:10px;background:#101116cc;color:#f2dce2;border-radius:4px;padding:4px}
+.ao-character-sheet-art img{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;transform:scale(1.035)}
+.ao-character-sheet-info{min-width:0}.ao-character-sheet-info h3{margin-top:0;overflow-wrap:anywhere}.ao-character-sheet-info .ao-character-description{max-height:48vh;overflow:auto;line-height:1.55}
+
+/* Actor cards retain a shared portrait and name baseline in each row. */
+.mobile-cast-grid{align-items:start;grid-template-columns:repeat(auto-fit,minmax(80px,1fr))}
+.mobile-cast-grid .person{display:flex;flex-direction:column;align-items:center;justify-content:flex-start;text-align:center}
+.mobile-cast-grid .person b{width:100%;min-height:2.5em;overflow-wrap:anywhere}
+.mobile-cast-grid .person small{width:100%;overflow-wrap:anywhere}
+.mobile-cast-grid .pha,.mobile-directors .pha{background:#20212a url("person-missing.svg") center/cover no-repeat}

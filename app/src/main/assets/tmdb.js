@@ -93,7 +93,7 @@ async function mobileTmdbInfo({kind,id}) {
   const seasons = (x.seasons || []).filter(s => s.season_number > 0 && s.episode_count > 0);
   let overview = x.overview;
   if (!overview) {
-    const english = await Promise.race([tmdb('/' + kind + '/' + id,{language:'en-US'}).catch(() => null),wait(1600).then(() => null)]);
+    const english = await Promise.race([tmdb('/' + kind + '/' + id,{language:'en-US'}).catch(() => null),wait(4000).then(() => null)]);
     if (Number(english?.id) === id) overview = english.overview;
   }
   return {...card,_tmdb:x,episodes:Object.fromEntries(seasons.map(s => [s.season_number,Array.from({length:s.episode_count},(_,i) => i+1)])),people:{actors,directors},info:{description:overview || '',genre:(x.genres || []).map(g => g.name),country:(x.production_countries || []).map(c => c.name),time:runtime ? runtime + ' мин.' : '',premier:card.date,director:directors.map(p => p.name)}};
@@ -160,7 +160,10 @@ async function tmFindRaw(d) {
   const x = await tmdb('/' + kind + '/' + found.id, { append_to_response: 'images,recommendations,external_ids', include_image_language: 'ru,en,null' });
   const sourceYear=Number(String(x.first_air_date||x.release_date||'').slice(0,4))||0;
   const exact=[d.name,d.origin_name].map(nrm).filter(Boolean).some(n=>[x.name,x.original_name,x.title,x.original_title].map(nrm).includes(n));
-  const overview=exact&&sourceYear&&d.year&&Math.abs(sourceYear-Number(d.year))<=1?String(x.overview||'').trim():'';
+  let overview=exact&&Number(x.id)===Number(found.id)&&sourceYear&&d.year&&Math.abs(sourceYear-Number(d.year))<=1?String(x.overview||'').trim():'';
+  if (!overview && exact && Number(x.id)===Number(found.id) && sourceYear && d.year && Math.abs(sourceYear-Number(d.year))<=1) {
+    try { const fallback=await tmdb('/'+kind+'/'+found.id,{language:'en-US'}); if(Number(fallback.id)===Number(found.id)) overview=String(fallback.overview||'').trim(); } catch {}
+  }
   return mobileTmdbArt(x,kind,overview,exact && sourceYear === Number(d.year));
 }
 function mobileTmdbArt(x,kind,overview,verified = false) {

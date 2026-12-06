@@ -42,7 +42,7 @@ function npDom() {
     <div class="np-skip hidden"><button id="npSkip"><span></span></button></div>
     <div class="np-bot"><div class="np-seek" id="npSeek"><div class="np-thumb hidden"><div class="img"></div><span></span></div><div class="rail"><i class="pos"></i></div><b class="knob"></b></div>
       <div class="np-times"><span class="t0">0:00</span><span class="t1">0:00</span></div>
-      <div class="np-chips"><button class="lv" data-m="list">Каналы</button><button class="lv" data-m="prog">Программа</button><button class="lv" data-m="src">Источники</button><button class="vod" data-m="eps">Серии</button><button data-m="quality">Качество</button><button data-m="audio">Звук</button><button class="vod" data-m="subs">Субтитры</button><button class="vod" data-m="speed">Скорость</button><button class="lv" data-m="star">В избранное</button></div></div>
+      <div class="np-chips"><button class="lv" data-m="list">Каналы</button><button class="lv" data-m="prog">Программа</button><button class="lv" data-m="src">Источники</button><button class="vod" data-m="eps">Серии</button><button data-m="quality">Качество</button><button data-m="audio">Звук</button><button data-m="processing">Динамика</button><button class="vod" data-m="subs">Субтитры</button><button class="vod" data-m="speed">Скорость</button><button class="lv" data-m="star">В избранное</button></div></div>
     <div class="np-menu-backdrop hidden" id="npMenuBackdrop" aria-hidden="true"></div>
     <section class="np-menu hidden" id="npMenu" role="dialog" aria-modal="true" aria-labelledby="npMenuTitle">
       <header class="np-menu-head"><h3 id="npMenuTitle"></h3><button type="button" id="npMenuClose" class="np-ib" aria-label="Закрыть меню">${NPI.close}</button></header>
@@ -52,6 +52,8 @@ function npDom() {
   const screen = $('#npScreen');
   screen.onclick = () => openMenu('screen', screen);
   NATIVE.npSetScreenMode?.(npScreenMode());
+  NATIVE.npCmd('cinemaNight', npPrefs().cinemaNight ? 1 : 0);
+  NATIVE.npCmd('cinemaBoost', Number(npPrefs().cinemaBoost) || 1);
   $('#npLiveRetry').onclick = () => {
     if (NP.live?.failed) tvPlay(NP.live.ch, 0, false);
     else if (NP.reserve?.failed) {
@@ -116,7 +118,7 @@ async function playItem(d, seasons, season, episode, opts = {}) {
   // 1080p есть только в DASH (VP9/AV1), HLS сайта отдаёт максимум 720p: DASH берём, если телефон умеет его аппаратно
   const urls = []; try { if (src.dash && NATIVE.npVp9 && NATIVE.npVp9()) urls.push(src.dash); if (src.dasha && NATIVE.npAv1 && NATIVE.npAv1()) urls.push(src.dasha); } catch {}
   urls.push(src.hls);
-  NATIVE.npStart(JSON.stringify({ url: urls[0], urls, ua: NP_UA, referer: 'https://liftw.ws/', startMs: resume ? Math.floor(resume.t * 1000) : 0, subs }));
+  NATIVE.npStart(JSON.stringify({ url: urls[0], urls, liftGuard: true, ua: NP_UA, referer: 'https://liftw.ws/', startMs: resume ? Math.floor(resume.t * 1000) : 0, subs }));
 }
 
 function npOpenVod(d, seasons, season, episode, key, {audioIndex = null, reserve = null} = {}) {
@@ -260,6 +262,8 @@ window.npEvent = (ev, msg) => {
   }
   if (ev === 'ready') { $('#np .np-load').classList.add('hidden'); npApplyAoAudio(); npApplyPrefs(); }
   else if (ev === 'ended') { NP.completed = true; storeProgress(NP.key, 1e9, 1e9); if (!npNext(1, true)) npClose(false, true); }
+  else if (ev === 'promo' || ev === 'promoRetry') { if (Date.now() - (NP.promoAt || 0) > 30000) { NP.promoAt = Date.now(); toast('Источник временно отдаёт рекламу. Ищем чистый поток…'); } }
+  else if (ev === 'promoVerificationError') { toast('Не удалось проверить этот поток.'); npClose(); }
   else if (ev === 'fallback') toast('Видео 1080p не запустилось, включаем обычный поток');
   else if (ev === 'error') npFail('Ошибка воспроизведения' + (msg ? ' (' + msg + ')' : ''));
   else if (ev === 'tracks') { npApplyAoAudio(); if (NP.menu) renderMenu(); npPaintChips(); }
@@ -517,6 +521,9 @@ function renderMenu() {
   } else if (NP.menu === 'speed') {
     title = 'Скорость';
     html = NP_SPEEDS.map((x) => row(x === 1 ? 'Обычная' : x + '×', Math.abs((tr.speed || 1) - x) < 0.01, `data-nspeed="${x}"`)).join('');
+  } else if (NP.menu === 'processing') {
+    title = 'Динамика звука';
+    html = row('Выравнивание громкости', !!npPrefs().cinemaNight, `data-nnight="${npPrefs().cinemaNight ? 0 : 1}" role="switch" aria-checked="${!!npPrefs().cinemaNight}"`, 'Делает тихие и громкие моменты ближе по уровню') + '<h4>Усиление</h4>' + [100,125,150,175,200].map(v=>row(v+'%', (Number(npPrefs().cinemaBoost)||1)*100===v, `data-nboost="${v}"`)).join('');
   } else if (NP.menu === 'screen') {
     title = 'Экран';
     const active = npScreenMode();
@@ -531,6 +538,8 @@ function renderMenu() {
 }
 function onMenuClick(e) {
   const el = e.target.closest('button'); if (!el) return;
+  if (el.dataset.nnight !== undefined) { npPrefs().cinemaNight=el.dataset.nnight==='1'; NATIVE.npCmd('cinemaNight',npPrefs().cinemaNight?1:0); save(true); renderMenu(); return; }
+  if (el.dataset.nboost !== undefined) { npPrefs().cinemaBoost=Number(el.dataset.nboost)/100; NATIVE.npCmd('cinemaBoost',npPrefs().cinemaBoost); save(true); renderMenu(); return; }
   const screenMode = el.dataset.nscreen;
   if (screenMode && NP.menu === 'screen') {
     if (!NP_SCREEN_MODES.some(([mode]) => mode === screenMode)) return;

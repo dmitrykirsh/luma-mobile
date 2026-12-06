@@ -435,7 +435,9 @@ function renderSearch(t) {
     function visibleRows(part, items) {
       if (part.id !== 'titles' || !loaded.has('anime')) return items;
       return items.filter(item => ![6,7].includes(item.type) || !loaded.get('anime').some(anime =>
-        anime.year === item.year && [key(anime.name), key(anime.origin_name)].some(name => startsAsTitle(name, key(item.name)))));
+        item.year && Number(anime.year) === Number(item.year) && anime.type === item.type &&
+        [item.name,item.origin_name].map(key).filter(Boolean).some(name =>
+          [anime.name,anime.origin_name].map(key).filter(Boolean).includes(name))));
     }
     function paintPart(part, el, items) {
       const old = el.getBoundingClientRect();
@@ -520,6 +522,18 @@ function renderSearch(t) {
     ai.removeAttribute('aria-busy');
     const films = Array.isArray(response?.films) ? response.films.filter(film => typeof film?.title === 'string' &&
       Number.isInteger(film.year) && film.year >= 1888 && film.year <= 2100 && typeof film.description === 'string' && film.description.trim()).slice(0, 12) : [];
+    if (!films.length && Array.isArray(response?.candidates) && response.candidates.length) {
+      message('Подбираем карточки…');
+      const sources = {tmdb, tmdbCard, search,
+        anime: async title => (await aoMobileSearch(title)).map(item => ({...item, slug:item.id.slice(3), title:item.name, titleOrig:item.origin_name})), animeCard:item=>item};
+      const matches = await google.matchCandidates(response.candidates.slice(0,8), query, sources);
+      if (!current(request, query)) return;
+      if (matches.length) {
+        const label = response.source === 'results' ? 'По результатам поиска Google' : 'По ответу Google';
+        mobileGoogleCache = {query, films:matches.map(item => ({title:item.name,year:item.year||'',description:label})), matches};
+        message(''); paintGoogle(mobileGoogleCache, request); return;
+      }
+    }
     if (!films.length) { message(google.messages[response?.error] || google.messages.NO_FILMS); return; }
     message('');
     mobileGoogleCache = { query, films, matches: [] };

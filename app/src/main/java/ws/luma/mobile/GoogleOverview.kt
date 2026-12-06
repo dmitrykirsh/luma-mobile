@@ -17,6 +17,7 @@ import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.widget.FrameLayout
 import org.json.JSONObject
+import org.json.JSONArray
 
 internal class GoogleOverview(
     private val activity: Activity,
@@ -33,6 +34,7 @@ internal class GoogleOverview(
         var heading = false
         var text = false
         var previous = ""
+        var fallback = JSONArray()
         lateinit var timeout: Runnable
         lateinit var poll: Runnable
     }
@@ -59,6 +61,10 @@ internal class GoogleOverview(
         val request = Request(id, page)
         current = request
         request.timeout = Runnable {
+            if (!request.heading && request.fallback.length() > 0) {
+                finish(request, JSONObject().put("provider", "Google Search").put("source", "results").put("candidates", request.fallback))
+                return@Runnable
+            }
             val reason = when {
                 request.text -> "NO_FILMS"
                 request.heading -> "GOOGLE_UNREADABLE"
@@ -81,11 +87,14 @@ internal class GoogleOverview(
                 }
                 request.heading = request.heading || result?.optBoolean("present") == true
                 request.text = request.text || result?.optBoolean("text") == true
+                val candidates = result?.optJSONArray("candidates")
+                if (result?.optBoolean("present") == false && candidates != null) request.fallback = candidates
                 val films = result?.optJSONArray("films")
-                if (films != null && films.length() in 1..12) {
-                    val signature = films.toString()
+                val usable = if (films != null && films.length() in 1..12) "films" to films else if (result?.optBoolean("present") == true && candidates != null && candidates.length() in 1..8) "candidates" to candidates else null
+                if (usable != null) {
+                    val signature = usable.first + usable.second.toString()
                     if (request.previous == signature) {
-                        finish(request, JSONObject().put("provider", "Google Search").put("films", films))
+                        finish(request, JSONObject().put("provider", "Google Search").put(usable.first, usable.second))
                         return@evaluateJavascript
                     }
                     request.previous = signature

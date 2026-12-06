@@ -263,7 +263,9 @@ class MainActivity : Activity() {
         @JavascriptInterface fun takeLink(): String { val l = pendingLink; pendingLink = ""; return l }
         @JavascriptInterface fun exit() { runOnUiThread { finish() } }
         /** Трейлер YouTube открываем в приложении YouTube: оно ходит через ByeByeDPI, если он включён. */
-        @JavascriptInterface fun prepareYoutubeEmbed(id: String) {
+        @JavascriptInterface fun prepareYoutubeEmbed(id: String) = startYoutubeEmbed(id, 0)
+        @JavascriptInterface fun prepareYoutubeTrailer(id: String, request: Int) = startYoutubeEmbed(id, request)
+        private fun startYoutubeEmbed(id: String, request: Int) {
             if (!id.matches(Regex("[A-Za-z0-9_-]{11}"))) return
             val generation = synchronized(youtubeProxyLock) { youtubeProxyGeneration++; youtubeProxy?.destroy(); youtubeProxy = null; youtubeProxyGeneration }
             Thread {
@@ -284,11 +286,17 @@ class MainActivity : Activity() {
                     val builder = ProxyConfig.Builder().addProxyRule("socks5://127.0.0.1:$port").setReverseBypassEnabled(true)
                     listOf("youtube.com", "*.youtube.com", "youtube-nocookie.com", "*.youtube-nocookie.com", "googlevideo.com", "*.googlevideo.com", "ytimg.com", "*.ytimg.com", "ggpht.com", "*.ggpht.com").forEach { builder.addBypassRule(it) }
                     ProxyController.getInstance().setProxyOverride(builder.build(), androidx.core.content.ContextCompat.getMainExecutor(this@MainActivity)) {
-                        if (synchronized(youtubeProxyLock) { generation == youtubeProxyGeneration }) js("window.lumaMobileYoutubeReady && window.lumaMobileYoutubeReady(${JSONObject.quote(id)}, true)")
+                        if (synchronized(youtubeProxyLock) { generation == youtubeProxyGeneration }) js("window.lumaMobileYoutubeReady && window.lumaMobileYoutubeReady(${JSONObject.quote(id)}, true, $request)")
                     }
                 } catch (_: Exception) {
                     val current = synchronized(youtubeProxyLock) { if (generation == youtubeProxyGeneration) { youtubeProxy?.destroy(); youtubeProxy = null; true } else false }
-                    if (current) js("window.lumaMobileYoutubeReady && window.lumaMobileYoutubeReady(${JSONObject.quote(id)}, false)")
+                    if (current) {
+                        runOnUiThread {
+                            if (synchronized(youtubeProxyLock) { generation != youtubeProxyGeneration }) return@runOnUiThread
+                            if (WebViewFeature.isFeatureSupported(WebViewFeature.PROXY_OVERRIDE)) try { ProxyController.getInstance().clearProxyOverride(androidx.core.content.ContextCompat.getMainExecutor(this@MainActivity)) {} } catch (_: Exception) {}
+                            js("window.lumaMobileYoutubeReady && window.lumaMobileYoutubeReady(${JSONObject.quote(id)}, false, $request)")
+                        }
+                    }
                 }
             }.start()
         }

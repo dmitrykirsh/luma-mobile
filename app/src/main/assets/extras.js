@@ -45,7 +45,7 @@ async function findTrailers(t) {
     const seen = new Map();
     await Promise.all(qs.map(async (q) => {
       try {
-        const r = await fetch(tvPx('https://rutube.ru/api/search/video/?query=' + encodeURIComponent(q), '', '', true)); const j = await r.json();
+        const r = await fetch(tvPx('https://rutube.ru/api/search/video/?query=' + encodeURIComponent(q), '', '', true), { signal: AbortSignal.timeout(6000) }); const j = await r.json();
         for (const v of j.results || []) { if (seen.has(v.id)) continue; const sc = trScore(t, { title: v.title, description: v.description, duration: v.duration }); if (sc) seen.set(v.id, { sc, item: { src: 'Rutube', id: v.id, title: v.title, thumb: v.thumbnail_url, url: 'https://rutube.ru/play/embed/' + v.id + '?autoStart=1' } }); }
       } catch {}
     }));

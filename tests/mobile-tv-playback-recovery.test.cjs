@@ -146,3 +146,19 @@ test('YouTube normal entry shows bounded waits and listens only to its own frame
   assert.deepEqual(f.external, ['Ox8ZLF6cGM0']);
   assert.ok(f.stopped() >= 2);
 });
+
+
+test('a late YouTube preparation callback cannot replace a newer retry', () => {
+  const f = fixture(), requests = [];
+  f.api.NATIVE.prepareYoutubeTrailer = (id, request) => requests.push({id, request});
+  const details = source('details.js');
+  f.run(details.slice(details.indexOf('let mobileYoutubePage = null'), details.indexOf('function openLightbox(')));
+  f.run('openTrailer({src:"YouTube",id:"Ox8ZLF6cGM0"})');
+  f.expire(8000);
+  f.at('[data-youtube-retry]').onclick();
+  assert.equal(requests.length, 2);
+  f.api.window.lumaMobileYoutubeReady(requests[0].id, true, requests[0].request);
+  assert.equal(f.at('.mobile-youtube-player').child, undefined);
+  f.api.window.lumaMobileYoutubeReady(requests[1].id, true, requests[1].request);
+  assert.ok(f.at('.mobile-youtube-player').child);
+});

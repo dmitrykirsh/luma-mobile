@@ -350,7 +350,7 @@ const PANELS = {
     const people = X.d.people || {};
     const row = (title,arr,layout) => arr?.length ? `<h3 class="ph3">${title}</h3><div class="people ${layout}">${arr.map(x => {
       const role = x.role || (Array.isArray(x.characters) ? x.characters.join(', ') : '');
-      return `<button class="person" ${x.tmdb ? 'data-tmdb-person' : 'data-pid'}="${esc(x.id)}"><div class="pha">${x.avatar_url ? `<img loading="lazy" src="${esc(x.avatar_url)}" alt="" onerror="this.remove()">` : ''}<span>${esc([...(x.name || '?')][0])}</span></div><b>${esc(x.name)}</b>${role ? `<small>${esc(role)}</small>` : ''}</button>`;
+      return `<button class="person" ${x.tmdb ? 'data-tmdb-person' : 'data-pid'}="${esc(x.id)}"><div class="pha">${x.avatar_url ? `<img loading="lazy" src="${esc(x.avatar_url)}" alt="" onerror="this.remove()">` : ''}</div><b>${esc(x.name)}</b>${role ? `<small>${esc(role)}</small>` : ''}</button>`;
     }).join('')}</div>` : '';
     p.innerHTML = row('Режиссёры',people.directors,'mobile-directors') + row('Актёры',people.actors,'mobile-cast-grid');
     $$('.person',p).forEach(b => b.onclick = () => openPerson(b.dataset.tmdbPerson ? {tmdb:b.dataset.tmdbPerson} : {lift:b.dataset.pid}));
@@ -444,7 +444,7 @@ async function detailsEnhance(X) {
 }
 
 /* ---------- трейлеры и кадры ---------- */
-let mobileYoutubePage = null;
+let mobileYoutubePage = null, mobileYoutubeSequence = 0;
 const mobileYoutubeOrigin = 'https://www.youtube-nocookie.com';
 const mobileYoutubeActive = state => mobileYoutubePage === state && alivePg(state.pg);
 
@@ -463,7 +463,7 @@ function mobileYoutubeMessage(state, data) {
 function mobileStartYoutube(state) {
   clearTimeout(state.timer); clearInterval(state.sample);
   state.frame?.remove();
-  Object.assign(state, { frame:null, phase:'prepare', subscribed:false, playerState:null, currentTime:0 });
+  Object.assign(state, { frame:null, phase:'prepare', subscribed:false, playerState:null, currentTime:0, request:++mobileYoutubeSequence });
   mobileYoutubeStatus(state, 'Подключаем YouTube…');
   state.timer = setTimeout(() => {
     if (!mobileYoutubeActive(state) || state.phase !== 'prepare') return;
@@ -471,7 +471,8 @@ function mobileStartYoutube(state) {
     NATIVE?.clearYoutubeEmbed?.();
     mobileYoutubeStatus(state, 'YouTube не подключился за 8 секунд.', true);
   }, 8000);
-  if (NATIVE?.prepareYoutubeEmbed) NATIVE.prepareYoutubeEmbed(state.id);
+  if (NATIVE?.prepareYoutubeTrailer) NATIVE.prepareYoutubeTrailer(state.id, state.request);
+  else if (NATIVE?.prepareYoutubeEmbed) NATIVE.prepareYoutubeEmbed(state.id);
   else window.lumaMobileYoutubeReady(state.id, false);
 }
 
@@ -499,9 +500,9 @@ function openMobileYoutube(id) {
   mobileStartYoutube(state);
 }
 
-window.lumaMobileYoutubeReady = (id, ok) => {
+window.lumaMobileYoutubeReady = (id, ok, request) => {
   const state = mobileYoutubePage;
-  if (!state || state.id !== id || state.phase !== 'prepare' || !mobileYoutubeActive(state)) return;
+  if (!state || state.id !== id || (request && request !== state.request) || state.phase !== 'prepare' || !mobileYoutubeActive(state)) return;
   clearTimeout(state.timer);
   if (!ok) {
     state.phase = 'failed';
