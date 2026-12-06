@@ -96,6 +96,7 @@ document.addEventListener('click', (e) => { const c = e.target.closest('.lc'); i
 
 /* ---------- праздничная подборка на главной ---------- */
 function homeHoliday(t) {
+  try { if (localStorage.getItem('luma.m.holi') === '0') return; } catch {}
   if (!window.lumaHoliday) return;
   window.lumaHoliday.load(t, (set) => {
     if (!alive(t) || !$('#view') || tab !== 'home') return;

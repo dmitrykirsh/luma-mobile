@@ -178,14 +178,49 @@ function parseOverview(overview) {
 
   const answer = (structured.length ? structured : markdown).map(line => line.text).join('\n\n').slice(0, MAX_ANSWER);
   const films = [...descriptions.values()].slice(0, MAX_FILMS);
+  // A direct identification often puts the title in a sentence, followed by
+  // a parenthesis with the original title and year. Preserve that year so a
+  // remake with the same Russian title cannot make the match ambiguous.
+  {
+    const named = /(?:фильм|картин[аы]|сериал|аниме)\s+(?:(?:называется|называют|носит название|под названием|—|это)\s*[:—-]?\s*)?«([^»\n]{2,100})»([^\n]{0,200})/giu;
+    for (const match of answer.matchAll(named)) {
+      const context = match[2].split(/[.!?](?:\s|$)/u)[0];
+      const yearMatch = /(?:^|[^\d])((?:18|19|20|21)\d{2})(?!\d)/u.exec(context);
+      if (!yearMatch) continue;
+      const year = Number(yearMatch[1]);
+      const originalMatch = /^\s*\((?:оригинальное название\s*[—:–-]\s*)?([A-Za-z][A-Za-z0-9 .:'!?-]{2,100}?)(?=\s*[,)]|\s+(?:18|19|20|21)\d{2})/iu.exec(context);
+      const original = (originalMatch?.[1] || '').replace(/[,\s]+$/u, '').trim();
+      const description = answer.slice(match.index, Math.min(answer.length, match.index + MAX_DESCRIPTION)).split(/\n\s*\n/u)[0].trim();
+      const title = match[1].trim();
+      // The following sections can contain trailers or sequels; a direct
+      // identification is the answer, not those incidental year headings.
+      films.splice(0, films.length, { title, original, year, description });
+      break;
+    }
+  }
+  if (!films.length) {
+    // Google also returns plain lists of titles and years without summaries.
+    // Require at least two consecutive entries to distinguish a list from an
+    // incidental year heading or a source label.
+    const lines = structured.length ? structured : markdown;
+    for (let i = 0; i < lines.length; i++) {
+      const group = [];
+      while (i < lines.length) {
+        const entry = parseTitle(lines[i].text);
+        if (!entry) break;
+        group.push(entry); i++;
+      }
+      if (group.length >= 2) { films.push(...group.slice(0, MAX_FILMS).map(entry => ({ ...entry, description: entry.description || 'По ответу Google' }))); break; }
+    }
+  }
   // Character-identification answers often name one work in prose without a year.
   // Treat these as search candidates, never as confirmed catalog identities.
   const candidates = [];
   if (!films.length) {
-    const pattern = /(?:аниме|сериал[ае]?|фильм[ае]?)\s+(?:«([^»\n]{2,100})»|"([^"\n]{2,100})"|([\p{L}\p{N}][\p{L}\p{N}\s:!'-]{1,80}?)(?=\s*\(|[,.!?]|$))/giu;
+    const pattern = /(?:аниме(?:-франшиз[аеы]?)?|сериал[ае]?|фильм[ае]?)\s+(?:«([^»\n]{2,100})»|"([^"\n]{2,100})"|([\p{L}\p{N}][\p{L}\p{N} \t:!'-]{1,80}?)(?=\s*\(|[,.!?\n]|$))/giu;
     for (const match of answer.matchAll(pattern)) {
-      const title = (match[1] || match[2] || match[3] || '').trim();
-      if (title && !/^(?:про|в жанре|вышел|вышла|это|где|о том)(?:\s|$)/iu.test(title) && !candidates.some(item => comparableTitle(item) === comparableTitle(title))) candidates.push(title);
+      const title = (match[1] || match[2] || match[3] || '').replace(/^и\s+(?:манг[аеы]|ранобэ)\s+/iu, '').trim();
+      if (title && !/^(?:про|в жанре|вышел|вышла|это|где|о том|называется|на|и кто)(?:\s|$)/iu.test(title) && !candidates.some(item => comparableTitle(item) === comparableTitle(title))) candidates.push(title);
       if (candidates.length >= 5) break;
     }
     // Overview prose may list titles in quotes without repeating “anime” or “film”.

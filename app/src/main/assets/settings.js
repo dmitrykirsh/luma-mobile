@@ -357,7 +357,7 @@ function settingsHtml() {
   return `<section class="mobile-settings-group"><h2>Устройства и данные</h2><div class="list">
       <button type="button" class="li" id="syncRow">${ico('sync')}<div>Синхронизация<small>${esc(syncStatus)}</small></div><i aria-hidden="true">›</i></button>
       <button type="button" class="li" id="clr">${ico('trash')}<div>Очистить историю<small>Записи в «Продолжить просмотр»</small></div><i aria-hidden="true">›</i></button></div></section>
-    <section class="mobile-settings-group"><h2>Главная</h2><div class="list"><button type="button" class="li" id="homePersonal" role="switch" aria-label="Подборки из библиотеки на главной" aria-checked="${mobilePersonalHomeEnabled()}">${ico('heart')}<div>Подборки из библиотеки<small>Непросмотренное и даты новых серий</small></div><span class="mobile-setting-switch" aria-hidden="true"></span></button></div></section>
+    <section class="mobile-settings-group"><h2>Главная</h2><div class="list"><button type="button" class="li" id="homePersonal" role="switch" aria-label="Подборки из библиотеки на главной" aria-checked="${mobilePersonalHomeEnabled()}">${ico('heart')}<div>Подборки из библиотеки<small>Непросмотренное и даты новых серий</small></div><span class="mobile-setting-switch" aria-hidden="true"></span></button><button type="button" class="li" id="homeHoliday" role="switch" aria-label="Праздничные подборки" aria-checked="${localStorage.getItem('luma.m.holi') !== '0'}">${ico('film')}<div>Праздничные подборки<small>Фильмы к праздникам на главной</small></div><span class="mobile-setting-switch" aria-hidden="true"></span></button></div></section>
     <section class="mobile-settings-group"><h2>Аккаунты и сервисы</h2><div class="list"><button type="button" class="li" id="aoRow">${ico('key')}<div>AnimeOn<small>${ao.connected ? esc(ao.email || 'Аккаунт') : 'Вход для просмотра'}</small></div><span class="mobile-setting-meta">${ao.connected ? 'Подключено' : 'Войти'}</span></button>${['tmdb', 'omdb', 'mdblist', 'trakt'].map(keyRow).join('')}</div></section>
     <section class="mobile-settings-group"><h2>Приложение</h2><div class="list"><button type="button" class="li" id="updRow" data-act="updcheck">${ico('refresh')}<div>${esc(uh)}<small>${esc(us)}</small></div><i aria-hidden="true">›</i></button><button type="button" class="li" id="licensesRow">${ico('info')}<div>Открытые лицензии</div><i aria-hidden="true">›</i></button></div></section>
     <p class="mobile-settings-version">Luma для Android ${esc(NATIVE?.version() || '')}</p>`;
@@ -376,6 +376,13 @@ function bindSettings(root) {
   $('#homePersonal',root).onclick = e => {
     const enabled = !mobilePersonalHomeEnabled();
     try { localStorage.setItem('luma.m.personalHome', enabled ? '1' : '0'); }
+    catch { toast('Не удалось сохранить настройку'); return; }
+    e.currentTarget.setAttribute('aria-checked', String(enabled));
+    if (tab === 'home') refreshUi();
+  };
+  $('#homeHoliday',root).onclick = e => {
+    const enabled = localStorage.getItem('luma.m.holi') === '0';
+    try { localStorage.setItem('luma.m.holi', enabled ? '1' : '0'); }
     catch { toast('Не удалось сохранить настройку'); return; }
     e.currentTarget.setAttribute('aria-checked', String(enabled));
     if (tab === 'home') refreshUi();
