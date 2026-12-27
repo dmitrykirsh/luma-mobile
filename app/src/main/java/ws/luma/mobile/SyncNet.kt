@@ -33,7 +33,7 @@ class SyncNet(private val js: (String) -> Unit) {
                 while (!s.isClosed) {
                     val p = DatagramPacket(buf, buf.size); s.receive(p)
                     if (String(p.data, 0, p.length).startsWith("LUMA-DISCOVER")) {
-                        val r = JSONObject().put("app", "luma-tv").put("name", name).put("port", httpPort).put("grp", gid).put("did", did).toString().toByteArray()
+                        val r = JSONObject().put("app", "luma-tv").put("protocol", 2).put("kind", "mobile").put("name", name).put("port", httpPort).put("grp", gid).put("did", did).toString().toByteArray()
                         s.send(DatagramPacket(r, r.size, p.address, p.port))
                     }
                 }
@@ -69,7 +69,7 @@ class SyncNet(private val js: (String) -> Unit) {
                     val p = DatagramPacket(buf, buf.size); s.receive(p)
                     val j = JSONObject(String(p.data, 0, p.length))
                     val app = j.optString("app")
-                    if ((app == "luma-desktop" || app == "luma-tv") && !(did.isNotEmpty() && j.optString("did") == did)) { j.put("ip", p.address.hostAddress); found[p.address.hostAddress + ":" + j.optInt("port")] = j }
+                    if ((app == "luma-desktop" || app == "luma-tv" || app == "luma-mobile") && !(did.isNotEmpty() && j.optString("did") == did)) { j.put("ip", p.address.hostAddress); found[p.address.hostAddress + ":" + j.optInt("port")] = j }
                 } catch (_: java.net.SocketTimeoutException) {} catch (_: Exception) {}
             }
             s.close()

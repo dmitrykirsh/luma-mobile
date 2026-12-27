@@ -44,6 +44,7 @@ class MainActivity : Activity() {
     private lateinit var rootLayout: FrameLayout
     private lateinit var np: NativePlayer
     private lateinit var syncNet: SyncNet
+    private var devices: ws.luma.devices.DeviceController? = null
     private lateinit var driveSync: DriveSync
     private var syncSrv: ImportServer? = null
     private var pendingLink = ""
@@ -118,6 +119,11 @@ class MainActivity : Activity() {
                 }
 
                 override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse? {
+                    // The document hosting device controls must always come from bundled assets.
+                    if (request.isForMainFrame && request.url.toString() == "https://liftw.ws/index.html") {
+                        return loader.shouldInterceptRequest(request.url)
+                            ?: WebResourceResponse("text/plain", "utf-8", 404, "Not Found", emptyMap(), "".byteInputStream())
+                    }
                     val rh = request.url.host ?: ""
                     // лишние запросы плеера сайта: пиксели статистики и загрузчик рекламных XML (preroll). Отвечаем пустым «не найдено», плеер просто идёт без рекламы
                     if (rh == "s.namy.ws" || rh == "vuegenesisvue.com" || rh.endsWith(".vuegenesisvue.com")) return WebResourceResponse("text/plain", "utf-8", 404, "Not Found", mapOf("Access-Control-Allow-Origin" to "*"), java.io.ByteArrayInputStream(ByteArray(0)))
@@ -170,7 +176,7 @@ class MainActivity : Activity() {
                 } catch (_: Exception) {}
             }
         }
-        WebView.setWebContentsDebuggingEnabled(true)
+        WebView.setWebContentsDebuggingEnabled(BuildConfig.DEBUG)
         rootLayout = FrameLayout(this).apply { setBackgroundColor(Color.BLACK); addView(web, FrameLayout.LayoutParams(-1, -1)) }
         googleOverview = GoogleOverview(this, rootLayout) { id, result ->
             js("window.lumaGoogleOverviewResult?.($id,${JSONObject.quote(result.toString())})")
@@ -181,6 +187,7 @@ class MainActivity : Activity() {
         setContentView(rootLayout)
         np = NativePlayer(this, rootLayout) { code -> js(code) }
         syncNet = SyncNet { code -> js(code) }
+        devices = ws.luma.devices.DeviceController(this, web, false) { syncNet.scanPeers() }
         driveSync = DriveSync(this) { code -> js(code) }
         if (!(getSharedPreferences("sync", Context.MODE_PRIVATE).getString("gid", "")).isNullOrEmpty()) SyncJob.schedule(this, true)   // фоновая синхронизация переживает перезапуск приложения
         web.loadUrl("https://liftw.ws/index.html")
@@ -209,6 +216,7 @@ class MainActivity : Activity() {
     override fun onResume() { super.onResume(); if (::web.isInitialized) js("window.lumaReminderPermissionChanged?.()") }
 
     override fun onDestroy() {
+        devices?.close(); devices = null;
         animeReserve?.cancel()
         animeReserve = null
         googleOverview?.cancel()
@@ -322,8 +330,13 @@ class MainActivity : Activity() {
         @JavascriptInterface fun installUpdate(url: String) {
             Thread {
                 try {
-                    val f = java.io.File(cacheDir, "updates/luma-mobile-update.apk")
-                    net.download(url, f) { p -> js("window.lumaUpdateState && window.lumaUpdateState({state:'downloading',pct:$p})") }
+                    val updates = ws.luma.devices.DeviceCatalog(applicationContext)
+                    val release = updates.latest(ws.luma.devices.Product.PHONE)
+                    require(url == release.url) { "Ссылка на релиз устарела. Проверьте обновления." }
+                    val f = updates.download(release, android.os.Build.VERSION.SDK_INT,
+                        android.os.Build.SUPPORTED_ABIS.toSet(), BuildConfig.VERSION_CODE.toLong()) { p ->
+                        js("window.lumaUpdateState && window.lumaUpdateState({state:'downloading',pct:$p})")
+                    }.file
                     if (Build.VERSION.SDK_INT >= 26 && !packageManager.canRequestPackageInstalls()) {
                         js("window.lumaUpdateState && window.lumaUpdateState({state:'needperm'})")
                         runOnUiThread { try { startActivity(Intent(android.provider.Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:$packageName"))) } catch (_: Exception) {} }

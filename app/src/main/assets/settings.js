@@ -356,6 +356,7 @@ function settingsHtml() {
   try { driveConnected = !!JSON.parse(NATIVE?.driveState() || '{}').connected; } catch {}
   const syncStatus = ['Google Диск' + (driveConnected ? ' подключён' : ' не подключён'), 'Wi‑Fi' + (S.group ? ' подключён' : ' не подключён')].join(' · ');
   return `<section class="mobile-settings-group"><h2>Устройства и данные</h2><div class="list">
+      <button type="button" class="li" id="devicesRow">${ico('tv')}<div>Устройства<small>Подключить ТВ, установить Luma и лаунчер</small></div><i aria-hidden="true">›</i></button>
       <button type="button" class="li" id="syncRow">${ico('sync')}<div>Синхронизация<small>${esc(syncStatus)}</small></div><i aria-hidden="true">›</i></button>
       <button type="button" class="li" id="clr">${ico('trash')}<div>Очистить историю<small>Записи в «Продолжить просмотр»</small></div><i aria-hidden="true">›</i></button></div></section>
     <section class="mobile-settings-group"><h2>Главная</h2><div class="list"><button type="button" class="li" id="homePersonal" role="switch" aria-label="Подборки из библиотеки на главной" aria-checked="${mobilePersonalHomeEnabled()}">${ico('heart')}<div>Подборки из библиотеки<small>Непросмотренное и даты новых серий</small></div><span class="mobile-setting-switch" aria-hidden="true"></span></button><button type="button" class="li" id="homeHoliday" role="switch" aria-label="Праздничные подборки" aria-checked="${localStorage.getItem('luma.m.holi') !== '0'}">${ico('film')}<div>Праздничные подборки<small>Фильмы к праздникам на главной</small></div><span class="mobile-setting-switch" aria-hidden="true"></span></button></div></section>
@@ -390,6 +391,7 @@ function bindSettings(root) {
   };
   $('#clr', root).onclick = () => {const sheet=openSheet('<h3>Очистить историю?</h3><p class="sub">Из списка «Продолжить просмотр» исчезнут все записи.</p><div class="dbtns"><button class="btn" data-clear-cancel>Отмена</button><button class="btn primary" data-clear-confirm>Очистить</button></div>');$('[data-clear-cancel]',sheet).onclick=closeSheet;$('[data-clear-confirm]',sheet).onclick=()=>{clearViewingHistory();refreshUi();closeSheet();toast('История очищена');};};
   $('#licensesRow', root).onclick = async()=>{const sheet=openSheet('<h3>Открытые лицензии</h3><p class="sub">ByeDPI · hufrea · MIT</p><pre class="mobile-license">Загрузка…</pre><button class="btn" data-license-close>Закрыть</button>');$('[data-license-close]',sheet).onclick=closeSheet;try{const r=await fetch('licenses/byedpi.txt');if(!r.ok)throw Error();const text=await r.text();if(sheet.isConnected)$('.mobile-license',sheet).textContent=text;}catch{if(sheet.isConnected)$('.mobile-license',sheet).textContent='Не удалось загрузить лицензию.';}};
+  $('#devicesRow', root).onclick = () => window.lumaDevicePanel.open();
   $('#updRow', root).onclick = (e) => { const a = e.currentTarget.dataset.act; if (a === 'updinstall') updInstall(); else updCheck(false); };
 }
 setTimeout(() => { updCheck(true); setInterval(() => updCheck(true), 6 * 3600e3); }, 15000);

@@ -640,6 +640,7 @@ document.addEventListener('click', (e) => {
 
 /* ---------- кнопка «Назад» ---------- */
 window.lumaBack = () => {
+  if (window.lumaDevicePanel?.back()) return true;
   if (typeof sheetEl !== 'undefined' && sheetEl?._watchBack) return sheetEl._watchBack();
   if (window.npBack && window.npBack()) return true;
   if (window.sheetBack && window.sheetBack()) return true;
