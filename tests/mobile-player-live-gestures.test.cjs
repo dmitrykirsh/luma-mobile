@@ -26,7 +26,7 @@ function screenMenu(saved = {}) {
   const ctx = vm.createContext({
     window:{}, document:{addEventListener(){}}, S:{player:{...saved}},
     $:element, $$:()=>[], esc:String, setTimeout:()=>1, clearTimeout(){},
-    NATIVE:{npSetScreenMode:mode=>resized.push(mode), npTracks:()=>'{}'},
+    NATIVE:{npSetScreenMode:mode=>resized.push(mode), npTracks:()=>'{}',npCmd(){}},
     save:immediate=>savedImmediately.push(immediate),
   });
   vm.runInContext(src + '\nnpDom();', ctx);

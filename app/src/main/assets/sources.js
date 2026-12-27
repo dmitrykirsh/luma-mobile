@@ -62,15 +62,16 @@ function mobileEpisodeProgressPct(id,season,episode){const tail='~'+progKey(id,s
 async function playMobileSource(provider,d,season,episode,video,opts={}){
   if(!NATIVE?.npStart)return toast('Плеер недоступен');
   const origin=PG.at(-1)||null,originTab=tab,request=++mobileSourceRequest,oldToken=NP.token,stillHere=()=>origin?alivePg(origin):PG.length===0&&tab===originTab;
-  toast('Загружаем видео…');let url;
-  try{url=await (provider==='vk'?mobileVkPlayable:mobileRutubePlayable)(video.id);}catch{if(request===mobileSourceRequest&&stillHere())toast('Не удалось открыть видео');return;}
-  if(request!==mobileSourceRequest||NP.token!==oldToken||!stillHere())return;
-  const mediaKey=mobileSourceProgressKey(provider,video.id,d.id,season,episode),resume=opts.fromStart?null:resumeInfo(mediaKey);
-  ++NP.token;Object.assign(NP,{on:true,completed:false,live:null,d,seasons:[],season:null,episode:null,key:mediaKey,tr:null,sourceVideo:true,secs:[],menu:'',st:{p:0,d:0,pl:false,b:true,w:true},lastSave:0,subApplied:'',scrub:null,skipSec:null,aoAudioIndex:null,audioNames:[]});
-  addHistory(d,season,episode);const h=S.history.find(x=>String(x.id)===String(d.id));if(h){h.source=provider;h[provider==='vk'?'vkId':'rutubeId']=video.id;}const foreign=((S.extra ||= {}).syncForeign ||= {}),map=(foreign.sourceHistory ||= {});map[mediaKey]={...brief(d),season,episode,ts:Math.max(Date.now(),Number(map[mediaKey]?.ts||0)+1)};save();
-  npDom();tvClean();$('#np').classList.remove('live','hidden');document.body.classList.add('np');document.documentElement.classList.add('np');npApplySubSize();npSubLast=null;window.npCue('');try{NATIVE.playerMode(true);}catch{}
-  $('#np .np-load').classList.remove('hidden');$('#np .np-title b').textContent=d.name;$('#np .np-title span').textContent=(episode?'Серия '+episode+' · ':'')+(provider==='vk'?'VK Видео':'Rutube');$('#npPrev').classList.add('hidden');$('#npNext').classList.add('hidden');$('.np-chips [data-m=eps]').classList.add('hidden');closeMenu();npUi(5000);
-  NATIVE.npStart(JSON.stringify({url,ua:provider==='vk'?VK_UA:NP_UA,referer:provider==='vk'?'https://vkvideo.ru/':'https://rutube.ru/',startMs:resume?Math.floor(resume.t*1000):0,subs:[]}));
+  toast('Загружаем видео…');
+  let target;
+  try { target = await mobileWatchResolve(provider,d,season,episode,video); }
+  catch {
+    if (request === mobileSourceRequest && stillHere() && NP.token === oldToken) toast('Не удалось открыть видео');
+    return;
+  }
+  if (request !== mobileSourceRequest || NP.token !== oldToken || !stillHere()) return;
+  const resume = opts.fromStart ? null : resumeInfo(target.key);
+  mobileWatchStart(target,Math.floor((resume?.t || 0)*1000));
 }
 async function mobileShowSearch(provider,query,page=1,cursor=null){
   const q=String(query||'').trim();if(!q)return {items:[],hasMore:false};

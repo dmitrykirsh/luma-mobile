@@ -148,7 +148,7 @@ function card(it, options = {}) {
   const r = ratingOf(it);
   const name = it.name || 'Без названия', type = options.typeLabel || TYPES[it.type] || '';
   const target = options.aoSlug ? `class="card ao-card" data-ao-slug="${esc(options.aoSlug)}"` : `class="card" data-id="${esc(it.id)}"`;
-  return `<button ${target} aria-label="${esc([name,it.year,type,r && 'оценка '+r].filter(Boolean).join(', '))}"><span class="pos" aria-hidden="true"><i>${ico('film')}</i>${poster(it)}${it.quality ? `<span class="tile-quality">${esc(it.quality)}</span>` : ''}</span><b>${esc(name)}</b><span class="m" aria-hidden="true">${it.year ? `<span>${esc(it.year)}</span>` : ''}${type ? `<span class="tile-type">${esc(type)}</span>` : ''}${r ? `<span class="tile-rating">${r}</span>` : ''}</span></button>`;
+  return `<button ${target} aria-label="${esc([name,it.year,type,r && 'оценка '+r].filter(Boolean).join(', '))}"><span class="pos" aria-hidden="true"><i>${ico('film')}</i>${poster(it)}${it.quality ? `<span class="tile-quality">${esc(it.quality)}</span>` : ''}</span><b>${esc(name)}</b><span class="m"${type.length > 7 ? ' data-wide-type' : ''} aria-hidden="true">${it.year ? `<span>${esc(it.year)}</span>` : ''}${type ? `<span class="tile-type">${esc(type)}</span>` : ''}${r ? `<span class="tile-rating">${r}</span>` : ''}</span></button>`;
 }
 function contCard(h) {
   const sourceId=h.source==='vk'?h.vkId:h.source==='rutube'?h.rutubeId:h.source==='external'?h.reserveId:'', sourceProgress=sourceId?resumeInfo(mobileSourceProgressKey(h.source,sourceId,h.id,h.season,h.episode)):null;
@@ -209,6 +209,16 @@ function switchTab(k, top) {
 }
 function renderTab() { const t = ++token; ({ home: renderHome, cat: renderCat, tv: renderTv, search: renderSearch, mine: renderMine })[tab](t); }
 const alive = (t) => t === token;
+
+// Прокручиваем только горизонтальный ряд, оставляя карточку на прежней высоте.
+function revealMobileChoice(button) {
+  const rail = button?.parentElement;
+  if (!rail || rail.scrollWidth <= rail.clientWidth) return;
+  const item = button.getBoundingClientRect(), box = rail.getBoundingClientRect();
+  if (item.left < box.left || item.right > box.right) {
+    rail.scrollLeft += (item.left + item.right - box.left - box.right) / 2;
+  }
+}
 
 /* ---------- главная ---------- */
 const sec = (id, title, action = '') => `<section class="sec" id="${id}" hidden>${action ? `<div class="mobile-home-section-head"><h2>${esc(title)}</h2>${action}</div>` : `<h2>${esc(title)}</h2>`}<div class="row"></div></section>`;
@@ -630,6 +640,7 @@ document.addEventListener('click', (e) => {
 
 /* ---------- кнопка «Назад» ---------- */
 window.lumaBack = () => {
+  if (typeof sheetEl !== 'undefined' && sheetEl?._watchBack) return sheetEl._watchBack();
   if (window.npBack && window.npBack()) return true;
   if (window.sheetBack && window.sheetBack()) return true;
   if (PG.length) { popPage(); return true; }

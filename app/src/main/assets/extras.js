@@ -38,7 +38,6 @@ function ytReachable() {
   return ytOk;
 }
 async function findTrailers(t) {
-  const out = [];
   const rutube = (async () => {
     const nm = t.name || '', or = t.origin || '', y = t.year || '';
     const qs = [`${nm} ${y} трейлер`, or && trNrm(or) !== trNrm(nm) ? `${or} ${y} trailer` : '', `${nm} ${y} официальный трейлер`].filter(Boolean);
@@ -52,11 +51,17 @@ async function findTrailers(t) {
     return [...seen.values()].sort((a, b) => b.sc - a.sc).slice(0, 6).map((x) => x.item);
   })();
   const yt = (async () => {
-    const viaApp = !!(NATIVE && NATIVE.openYoutube);   // трейлер откроется в приложении YouTube, поэтому доступность youtube.com из WebView не важна
-    if (!t.tmdb || !tmHas() || (!viaApp && !(await ytReachable()))) return [];
     try {
-      const j = await tmdb(`/${t.kind === 'tv' ? 'tv' : 'movie'}/${t.tmdb}/videos`, { include_video_language: 'ru,en,null' });
-      const vids = (j.results || []).filter((v) => v.site === 'YouTube' && /^(Trailer|Teaser)$/.test(v.type)).sort((a, b) => (b.official - a.official) || (a.iso_639_1 === 'ru' ? -1 : 0) - (b.iso_639_1 === 'ru' ? -1 : 0) || String(b.published_at).localeCompare(String(a.published_at)));
+      const match = t.match ? await t.match() : t;
+      const id = Number(match?.tmdb), kind = match?.kind;
+      if (!Number.isSafeInteger(id) || id <= 0 || !['tv','movie'].includes(kind) || !tmHas()) return [];
+      if (!NATIVE?.openYoutube && !(await ytReachable())) return [];
+      const j = await tmdb(`/${kind}/${id}/videos`, { include_video_language: 'ru,en,null' });
+      if (j.id != null && Number(j.id) !== id) return [];
+      const seen = new Set();
+      const vids = (j.results || []).filter(v => v?.site === 'YouTube' && /^(Trailer|Teaser)$/.test(v.type) && /^[\w-]{11}$/.test(v.key))
+        .sort((a, b) => (b.official - a.official) || (a.iso_639_1 === 'ru' ? -1 : 0) - (b.iso_639_1 === 'ru' ? -1 : 0) || String(b.published_at).localeCompare(String(a.published_at)))
+        .filter(v => !seen.has(v.key) && seen.add(v.key));
       return vids.slice(0, 4).map((v) => ({ src: 'YouTube', id: v.key, title: v.name, thumb: `https://i.ytimg.com/vi/${v.key}/hqdefault.jpg`, url: `https://www.youtube-nocookie.com/embed/${v.key}?autoplay=1&rel=0` }));
     } catch { return []; }
   })();

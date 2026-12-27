@@ -47,6 +47,8 @@ class NetProxy(ctx: Context) {
         "image.tmdb.org" to listOf("3.174.113.17", "3.174.113.43", "3.174.113.59", "3.174.113.60")
     )
 
+    internal fun youtubeConnection(port: Int) = YoutubeConnection(port, cf)
+
     private val dns = object : Dns {
         override fun lookup(hostname: String): List<InetAddress> {
             val loop = { l: List<InetAddress> -> l.isEmpty() || l.all { it.isLoopbackAddress || it.isAnyLocalAddress } }

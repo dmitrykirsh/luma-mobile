@@ -30,6 +30,7 @@ function closeSheet() {
   const surface = document.body.classList.contains('np') ? $('#np') : mobilePageSurface();
   if (s._surface === surface || s._surface.id === 'np') s._surface.inert = false;
   if (surface.contains(s._opener)) s._opener.focus({ preventScroll:true });
+  s._onClose?.();
   return true;
 }
 window.sheetBack = () => closeSheet();

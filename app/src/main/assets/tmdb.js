@@ -90,13 +90,18 @@ async function mobileTmdbInfo({kind,id}) {
   const actors = (x.aggregate_credits?.cast || x.credits?.cast || []).filter(p => p.id).map(credit);
   const directors = [...new Map((x.aggregate_credits?.crew || x.credits?.crew || []).filter(p => p.id && (p.job === 'Director' || p.jobs?.some(j => j.job === 'Director'))).map(p => [p.id,credit(p)])).values()];
   const runtime = x.runtime || x.episode_run_time?.[0];
+  const country = (x.production_countries || []).map(c => {
+    const code = String(c?.iso_3166_1 || '').toUpperCase();
+    const region = /^[A-Z]{2}$/.test(code) && typeof tvRegion === 'function' ? tvRegion(code) : '';
+    return region && region !== code ? region : c?.name || region;
+  }).filter(Boolean);
   const seasons = (x.seasons || []).filter(s => s.season_number > 0 && s.episode_count > 0);
   let overview = x.overview;
   if (!overview) {
     const english = await Promise.race([tmdb('/' + kind + '/' + id,{language:'en-US'}).catch(() => null),wait(4000).then(() => null)]);
     if (Number(english?.id) === id) overview = english.overview;
   }
-  return {...card,_tmdb:x,episodes:Object.fromEntries(seasons.map(s => [s.season_number,Array.from({length:s.episode_count},(_,i) => i+1)])),people:{actors,directors},info:{description:overview || '',genre:(x.genres || []).map(g => g.name),country:(x.production_countries || []).map(c => c.name),time:runtime ? runtime + ' мин.' : '',premier:card.date,director:directors.map(p => p.name)}};
+  return {...card,_tmdb:x,episodes:Object.fromEntries(seasons.map(s => [s.season_number,Array.from({length:s.episode_count},(_,i) => i+1)])),people:{actors,directors},info:{description:overview || '',genre:(x.genres || []).map(g => g.name),country,time:runtime ? runtime + ' мин.' : '',premier:card.date,director:directors.map(p => p.name)}};
 }
 async function mobileExactLumaSource(d) {
   const titleKey = value => String(value || '').toLowerCase().replace(/ё/g,'е').normalize('NFKC').replace(/[^\p{L}\p{N}]+/gu,' ').trim();

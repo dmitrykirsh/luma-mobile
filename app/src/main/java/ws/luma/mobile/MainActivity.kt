@@ -39,6 +39,7 @@ class MainActivity : Activity() {
     private var googleOverview: GoogleOverview? = null
     private var animeReserve: AnimeReservePlayer? = null
     private val youtubeProxyLock = Any()
+    private var youtubeConnection: YoutubeConnection? = null
     private var youtubeProxy: Process? = null
     private var youtubeProxyGeneration = 0
     private var youtubeCustomView: View? = null
@@ -105,11 +106,24 @@ class MainActivity : Activity() {
             }
             CookieManager.getInstance().setAcceptCookie(true)
             webViewClient = object : WebViewClient() {
+                override fun onReceivedError(view: WebView, request: WebResourceRequest, error: android.webkit.WebResourceError) {
+                    // Only report the embed document for this attempt. Slow thumbnails and
+                    // errors from a previously closed player must not fail the new trailer.
+                    val uri = request.url
+                    if (request.isForMainFrame || uri.host != "www.youtube-nocookie.com" || !uri.path.orEmpty().startsWith("/embed/")) return
+                    val sequence = uri.getQueryParameter("luma_request")?.toIntOrNull() ?: return
+                    js("window.lumaYoutubeNetworkError?.($sequence)")
+                }
+
                 override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse? {
                     val rh = request.url.host ?: ""
                     // лишние запросы плеера сайта: пиксели статистики и загрузчик рекламных XML (preroll). Отвечаем пустым «не найдено», плеер просто идёт без рекламы
                     if (rh == "s.namy.ws" || rh == "vuegenesisvue.com" || rh.endsWith(".vuegenesisvue.com")) return WebResourceResponse("text/plain", "utf-8", 404, "Not Found", mapOf("Access-Control-Allow-Origin" to "*"), java.io.ByteArrayInputStream(ByteArray(0)))
-                    if (request.method == "GET" && (rh.endsWith("ytimg.com") || rh.endsWith("ggpht.com"))) return ytImage(request)
+                    // Only catalog thumbnails belong to the image cache. Let the player
+                    // load its scripts, images and other resources through WebView.
+                    if (request.method == "GET" && rh.endsWith(".ytimg.com") &&
+                        request.url.path.orEmpty().startsWith("/vi/") &&
+                        synchronized(youtubeProxyLock) { youtubeProxy == null }) return ytImage(request)
                     if (net.handles(request)) return net.serve(request)
                     return loader.shouldInterceptRequest(request.url)
                 }
@@ -204,8 +218,15 @@ class MainActivity : Activity() {
         super.onDestroy()
     }
 
+    private fun releaseYoutubeLocked() {
+        youtubeConnection?.close()
+        youtubeConnection = null
+        youtubeProxy?.destroy()
+        youtubeProxy = null
+    }
+
     private fun stopYoutubeProxy() {
-        synchronized(youtubeProxyLock) { youtubeProxyGeneration++; youtubeProxy?.destroy(); youtubeProxy = null }
+        synchronized(youtubeProxyLock) { youtubeProxyGeneration++; releaseYoutubeLocked() }
         if (WebViewFeature.isFeatureSupported(WebViewFeature.PROXY_OVERRIDE)) try { ProxyController.getInstance().clearProxyOverride(androidx.core.content.ContextCompat.getMainExecutor(this)) {} } catch (_: Exception) {}
     }
 
@@ -262,18 +283,19 @@ class MainActivity : Activity() {
         @JavascriptInterface fun version(): String = try { packageManager.getPackageInfo(packageName, 0).versionName ?: "?" } catch (_: Exception) { "?" }
         @JavascriptInterface fun takeLink(): String { val l = pendingLink; pendingLink = ""; return l }
         @JavascriptInterface fun exit() { runOnUiThread { finish() } }
-        /** Трейлер YouTube открываем в приложении YouTube: оно ходит через ByeByeDPI, если он включён. */
+        /** Встроенное воспроизведение YouTube использует отдельное соединение на время просмотра. */
         @JavascriptInterface fun prepareYoutubeEmbed(id: String) = startYoutubeEmbed(id, 0)
         @JavascriptInterface fun prepareYoutubeTrailer(id: String, request: Int) = startYoutubeEmbed(id, request)
         private fun startYoutubeEmbed(id: String, request: Int) {
             if (!id.matches(Regex("[A-Za-z0-9_-]{11}"))) return
-            val generation = synchronized(youtubeProxyLock) { youtubeProxyGeneration++; youtubeProxy?.destroy(); youtubeProxy = null; youtubeProxyGeneration }
+            val generation = synchronized(youtubeProxyLock) { youtubeProxyGeneration++; releaseYoutubeLocked(); youtubeProxyGeneration }
             Thread {
                 try {
                     if (!WebViewFeature.isFeatureSupported(WebViewFeature.PROXY_OVERRIDE) || !WebViewFeature.isFeatureSupported(WebViewFeature.PROXY_OVERRIDE_REVERSE_BYPASS)) throw IllegalStateException("proxy unsupported")
                     val port = java.net.ServerSocket(0, 1, java.net.InetAddress.getByName("127.0.0.1")).use { it.localPort }
                     val helper = java.io.File(applicationInfo.nativeLibraryDir, "liblumayoutubeproxy.so")
-                    val args = listOf(helper.absolutePath, "-i", "127.0.0.1", "-p", port.toString(), "-d1", "-d3+s", "-s6+s", "-d9+s", "-s12+s", "-d15+s", "-s20+s", "-d25+s", "-s30+s", "-d35+s", "-r1+s", "-S", "-a1", "-At,r,s,c", "-d1", "-d3+s", "-s6+s", "-d9+s", "-s12+s", "-d15+s", "-s20+s", "-d25+s", "-s30+s", "-d35+s", "-S", "-a1")
+                    val args = listOf(helper.absolutePath, "-i", "127.0.0.1", "-p", port.toString(), "--no-udp",
+                        "-d1", "-s1+s", "-s3+s", "-s6+s", "-s9+s", "-s12+s", "-s15+s", "-s20+s", "-s30+s", "-a1")
                     val builderProcess = ProcessBuilder(args).redirectErrorStream(true)
                     val logFile = java.io.File(cacheDir, "youtube-proxy.log")
                     val process = if (Build.VERSION.SDK_INT >= 26) builderProcess.redirectOutput(logFile).start() else builderProcess.start().also { child ->
@@ -283,13 +305,18 @@ class MainActivity : Activity() {
                     var available = false
                     for (attempt in 0 until 20) { try { java.net.Socket().use { it.connect(java.net.InetSocketAddress("127.0.0.1", port), 200) }; available = true; break } catch (_: Exception) { Thread.sleep(100) } }
                     if (!available) throw IllegalStateException("proxy did not start")
-                    val builder = ProxyConfig.Builder().addProxyRule("socks5://127.0.0.1:$port").setReverseBypassEnabled(true)
-                    listOf("youtube.com", "*.youtube.com", "youtube-nocookie.com", "*.youtube-nocookie.com", "googlevideo.com", "*.googlevideo.com", "ytimg.com", "*.ytimg.com", "ggpht.com", "*.ggpht.com").forEach { builder.addBypassRule(it) }
+                    val connection = net.youtubeConnection(port)
+                    synchronized(youtubeProxyLock) {
+                        if (generation != youtubeProxyGeneration) { connection.close(); return@Thread }
+                        youtubeConnection = connection
+                    }
+                    val builder = ProxyConfig.Builder().addProxyRule("http://127.0.0.1:${connection.localPort}").setReverseBypassEnabled(true)
+                    YoutubeConnection.domains.forEach { builder.addBypassRule(it); builder.addBypassRule("*.$it") }
                     ProxyController.getInstance().setProxyOverride(builder.build(), androidx.core.content.ContextCompat.getMainExecutor(this@MainActivity)) {
                         if (synchronized(youtubeProxyLock) { generation == youtubeProxyGeneration }) js("window.lumaMobileYoutubeReady && window.lumaMobileYoutubeReady(${JSONObject.quote(id)}, true, $request)")
                     }
                 } catch (_: Exception) {
-                    val current = synchronized(youtubeProxyLock) { if (generation == youtubeProxyGeneration) { youtubeProxy?.destroy(); youtubeProxy = null; true } else false }
+                    val current = synchronized(youtubeProxyLock) { if (generation == youtubeProxyGeneration) { releaseYoutubeLocked(); true } else false }
                     if (current) {
                         runOnUiThread {
                             if (synchronized(youtubeProxyLock) { generation != youtubeProxyGeneration }) return@runOnUiThread

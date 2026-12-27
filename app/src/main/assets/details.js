@@ -43,6 +43,22 @@ function mobileDetailHeader(item,{type,original,meta,rates,genres}) {
     <div class="rates" id="dRates" role="group" aria-label="Оценки">${rates}</div>
     ${genres ? `<div class="genres" aria-label="Жанры">${genres}</div>` : ''}</header>`;
 }
+function mobileDetailDock(pg,name) {
+  const cover = $('.mobile-detail-cover',pg);
+  if (!cover) return;
+  const bar = document.createElement('div');
+  bar.className = 'mobile-title-dock';
+  bar.setAttribute('aria-hidden','true');
+  bar.textContent = name;
+  bar.hidden = true;
+  pg.appendChild(bar);
+  const observer = new IntersectionObserver(([entry]) => {
+    bar.hidden = entry.isIntersecting;
+  },{root:pg,rootMargin:'-56px 0px 0px'});
+  observer.observe(cover);
+  const onClose = pg._onClose;
+  pg._onClose = () => { observer.disconnect(); onClose?.(); };
+}
 function mobileDetailTmdbCover(path) {
   return typeof path === 'string' && /^\/[\w.-]+\.(?:jpe?g|png|webp)$/i.test(path) ? TMI(path,'w1280') : '';
 }
@@ -154,18 +170,19 @@ function mobileDetailProviderBar(anime = false, reserve = false) {
   return `<div class="mobile-source-bar mobile-detail-providers${anime?' ao-source-bar':''}" role="group" aria-label="Другие источники">${reserve?mobileDetailReserveButton():''}<button ${data}="rutube"><img src="platforms/rutube-icon.svg" alt="">Rutube</button><button ${data}="vk"><img src="platforms/vk-video.svg" alt="">VK Видео</button></div>`;
 }
 
-function mobileDetailSources(d,seasons,season,episode) {
-  const sheet = openSheet(`<h3>${episode ? `Сезон ${esc(season)} · серия ${esc(episode)}` : 'Источники просмотра'}</h3><div class="mobile-source-bar"><button data-pick-provider="rutube"><img src="platforms/rutube-icon.svg" alt="">Rutube</button><button data-pick-provider="vk"><img src="platforms/vk-video.svg" alt="">VK Видео</button></div>`);
-  $$('[data-pick-provider]',sheet).forEach(button => button.onclick = () => {
-    closeSheet();
-    openMobileSource(button.dataset.pickProvider,d,season,episode,seasons);
-  });
-}
-function mobilePlayDetail(d,seasons,season,episode,history,fromStart = false) {
+async function mobilePlayDetail(d,seasons,season,episode,history,fromStart = false) {
+  if (!mobileWatchSameEpisode(history,season,episode)) history = null;
   const provider = history?.source, id = provider === 'vk' ? history.vkId : provider === 'rutube' ? history.rutubeId : '';
   if (id) return playMobileSource(provider,d,season,episode,{id,title:d.name},{fromStart});
   if (provider === 'vk' || provider === 'rutube') return openMobileSource(provider,d,season,episode,seasons);
-  if (!mobileLumaPlayable(d,season,episode)) return mobileDetailSources(d,seasons,season,episode);
+  const pending = mobileWatchPending.get(d);
+  if (pending) {
+    const page = PG.at(-1), request = ++mobileSourceRequest, token = NP.token;
+    toast('Проверяем источник Luma…');
+    await pending;
+    if (request !== mobileSourceRequest || token !== NP.token || !alivePg(page) || sheetEl) return;
+  }
+  if (!mobileLumaPlayable(d,season,episode)) return mobileWatchMenu(d,season,episode);
   return playItem(d,seasons,season,episode,{fromStart});
 }
 
@@ -193,6 +210,7 @@ async function openDetails(id, opts = {}, existingPg = null) {
   let d;
   try { d = await info(id); if (!d || typeof d !== 'object' || Array.isArray(d) || d.id == null) { cache.delete('/info/' + id); throw new Error('BAD_DETAILS'); } } catch { if (alivePg(pg)) { pg.innerHTML = backBtn() + '<div class="empty" style="padding-top:35vh"><h3>Не удалось открыть страницу</h3><p>Проверьте подключение и попробуйте ещё раз.</p><button class="btn" data-details-retry>Повторить</button></div>'; pg.querySelector('[data-details-retry]').onclick = () => openDetails(id, opts, pg); } return; }
   if (!alivePg(pg)) return;
+  const lookup = d._tmdb ? mobileWatchLookup(d) : null;
   const pre = await Promise.race([detailsPrefetch(d).catch(() => null), wait(4500)]);
   if (!alivePg(pg)) return;
   const inf = d.info || {}, seasons = seasonsOf(d), serial = seasons.length > 0;
@@ -232,25 +250,33 @@ async function openDetails(id, opts = {}, existingPg = null) {
   X.tabs = tabs;
   const kp = Number(d.kp_rating) || 0, im = Number(d.imdb_rating) || 0;
   X.paintHead = () => {
-    const h = serial ? lastEp() : S.history.find(x=>String(x.id)===String(d.id)),sourceId=h?.source==='vk'?h.vkId:h?.source==='rutube'?h.rutubeId:'',rsm=(h?.source==='vk'||h?.source==='rutube')?(sourceId?resumeInfo(mobileSourceProgressKey(h.source,sourceId,d.id,h.season,h.episode)):null):serial?(h?resumeInfo(d.id,h.season,h.episode):null):resumeInfo(d.id);
-    const sn = serial ? (seasons.find(s => String(s.season) === String(h?.season)) || seasons[0]).season : null;
+    const recent = serial ? lastEp() : S.history.find(x=>String(x.id)===String(d.id));
+    const sn = serial ? (seasons.find(s => String(s.season) === String(recent?.season)) || seasons[0]).season : null;
     const episodes = serial ? seasons.find(s => s.season === sn).episodes : [];
-    const ep = episodes.find(e => String(e) === String(h?.episode)) || episodes[0];
-    const available = sourceId || mobileLumaPlayable(d,sn,ep);
+    const ep = mobileWatchEpisode(episodes,recent?.episode);
+    const h = mobileWatchSameEpisode(recent,sn,ep) ? recent : null;
+    const provider = mobileWatchProvider(h);
+    const rsm = mobileWatchPosition(d.id,sn,ep,h);
+    const available = provider !== 'luma' || mobileLumaPlayable(d,sn,ep);
     const label = available && (rsm || (serial && h)) ? 'Продолжить' : 'Смотреть';
-    const hint = available ? [serial && h && ep ? `Сезон ${sn} · серия ${ep}` : '',rsm ? fmtTime(rsm.t) : ''].filter(Boolean).join(' · ') : '';
+    const hint = available ? [serial && h && ep != null ? `${sn}×${ep}` : '',rsm ? fmtTime(rsm.t) : ''].filter(Boolean).join(' · ') : '';
     const cover = $('.mobile-detail-cover',pg);
     pg.querySelector('.dh')?.remove(); pg.querySelector('.da')?.remove(); pg.querySelector('.mobile-source-bar')?.remove();
     const rates = (kp ? rateChip('kp',rateCls(kp),kp.toFixed(1),'Кинопоиск') : '') + (im ? rateChip('imdb',rateCls(im),im.toFixed(1),'IMDb') : '') + (X.rates || '');
     const genres = anime ? aoMobileGenreChips(X.animeGenres) : (inf.genre || []).map(g => `<button class="gchip" data-genre="${esc(g)}">${esc(g)}</button>`).join('');
     const title = mobileDetailHeader(d,{type:[TYPES[d.type],inf.age ? inf.age + '+' : ''].filter(Boolean).join(' · '),original:d.origin_name || inf.name_eng,meta:[d.year,inf.time,serial ? `${seasons.length} сез.` : '',...(inf.country || []).slice(0,2),d.quality],rates,genres});
-    pg.insertAdjacentHTML('afterbegin',title + `<div class="da"><button class="btn primary" id="dplay">${mobileDetailActionLabel(label,hint)}</button>${rsm ? `<button class="ib" id="dstart" aria-label="С начала">${ico('restart')}</button>` : ''}<button class="ib ${isFav(d.id) ? 'on' : ''}" id="dfav" aria-label="${isFav(d.id) ? 'Убрать из избранного' : 'Добавить в избранное'}" aria-pressed="${isFav(d.id)}">${ico('heart')}</button></div>` + mobileDetailProviderBar(false,!!X.animeReserveSlug));
+    pg.insertAdjacentHTML('afterbegin',title + `<div class="da watch-actions">
+      <button class="btn primary" id="dplay">${mobileDetailActionLabel(label,hint)}</button>
+      <button id="dSource" type="button" class="watch-trigger" aria-haspopup="dialog" aria-label="Сменить источник. ${available ? MOBILE_WATCH_NAMES[provider] : 'Выбрать источник'}">${mobileWatchTrigger(available ? provider : null)}</button>
+      ${rsm ? `<button class="ib" id="dstart" aria-label="С начала">${ico('restart')}</button>` : ''}
+      <button class="ib ${isFav(d.id) ? 'on' : ''}" id="dfav" aria-label="${isFav(d.id) ? 'Убрать из избранного' : 'Добавить в избранное'}" aria-pressed="${isFav(d.id)}">${ico('heart')}</button>
+    </div>${anime ? `<div class="mobile-source-bar mobile-detail-providers">${X.animeReserveSlug ? mobileDetailReserveButton() : ''}</div>` : ''}`);
     if (cover) $('.mobile-detail-cover',pg).replaceWith(cover);
     mobileDetailSetCover(pg,mobileLumaCoverUrls(d,X.T),pre?.cover);
     $('#dplay',pg).onclick = () => mobilePlayDetail(d,seasons,sn,ep,h);
     $('#dstart',pg)?.addEventListener('click',() => mobilePlayDetail(d,seasons,sn,ep,h,true));
     $('#dfav', pg).onclick = () => { const button = $('#dfav', pg), on = toggleFav(d); button.classList.toggle('on', on); button.setAttribute('aria-pressed', String(on)); button.setAttribute('aria-label', on ? 'Убрать из избранного' : 'Добавить в избранное'); };
-    $$('.mobile-source-bar [data-mobile-source]',pg).forEach(b => b.onclick = () => openMobileSource(b.dataset.mobileSource,d,sn,ep,seasons));
+    $('#dSource',pg).onclick = () => mobileWatchMenu(d,sn,ep);
     $('[data-ao-reserve]',pg)?.addEventListener('click',openReserve);
     $$('[data-genre]',pg).forEach(b => b.onclick = () => { const cat = SEC_CAT[d.type] ?? 0; mobileSetCatalog(cat,cat === 2 && d._tmdb ? 'tmdb' : catState.source); catState.genre = b.dataset.genre; catState.sort = 0; while (PG.length) popPage(); switchTab('cat',true); });
     if (anime) aoMobileBindGenreChips(pg);
@@ -258,19 +284,18 @@ async function openDetails(id, opts = {}, existingPg = null) {
   };
   pg.innerHTML = backBtn() + '<div class="dtabs" id="dTabs"></div><div id="dPanel" class="dpanel"></div>';
   X.paintHead();
+  mobileDetailDock(pg,d.name);
   $('#dTabs', pg).innerHTML = tabs.map(([k, l]) => `<button class="chip" data-dtab="${k}" aria-pressed="false">${l}</button>`).join('');
   $('#dTabs', pg).onclick = (e) => { const b = e.target.closest('[data-dtab]'); if (b) selectTab(X, b.dataset.dtab); };
   selectTab(X, serial && lastEp() ? 'eps' : 'about');
   detailsEnhance(X);
   X.getAnime?.().catch(() => {});
-  if (d._tmdb) mobileExactLumaSource(d).then(source => {
-    if (!source || !alivePg(pg)) return;
-    d.iframe_uri = source.iframe_uri;
-    d._lumaEpisodes = source.episodes;
+  if (lookup) lookup.then(() => {
+    if (!alivePg(pg)) return;
     const y = pg.scrollTop;
     X.paintHead();
     pg.scrollTop = y;
-  }).catch(() => {});
+  });
   X.refresh = () => { const y = pg.scrollTop; X.paintHead(); const tab = X.tab; X.tab = ''; selectTab(X, tab); pg.scrollTop = y; };
   if (opts.autoplay) $('#dplay', pg).click();
 }
@@ -278,6 +303,7 @@ function selectTab(X, k) {
   if (X.tab === k) return;
   X.tab = k;
   $$('#dTabs .chip', X.pg).forEach(b => { const on = b.dataset.dtab === k; b.classList.toggle('on',on); b.setAttribute('aria-pressed',String(on)); });
+  revealMobileChoice($('#dTabs .chip.on',X.pg));
   const p = $('#dPanel', X.pg); if (!p) return;
   (PANELS[k] || PANELS.about)(p, X);
 }
@@ -295,6 +321,26 @@ function mobileContinuityLabel(record, type) {
   if (record?.seasons?.some(s => s.season_number > 0 && s.episode_count > 0)) return 'Сезоны и части';
   return record?.belongs_to_collection?.id || record?.external_ids?.wikidata_id ? 'Другие части' : '';
 }
+// Данные постера могут ещё загружаться. Поиск Rutube запускаем сразу, а для
+// YouTube ждём то же сопоставление TMDB, которое уже запрошено карточкой.
+function detailTrailers(state) {
+  if (state.trailers) return state.trailers;
+  const {d,inf} = state;
+  state.trailers = findTrailers({
+    name:d.name, origin:d.origin_name || inf.name_eng, year:d.year, anime:!!d._ao || [6,7].includes(Number(d.type)),
+    match() {
+      const card = tmdbCardIdentity(d.id);
+      if (card) return {tmdb:card.id,kind:card.kind};
+      return state.T?.tmdb ? state.T : tmFind(d);
+    }
+  }).then(items => {
+    // Временный сбой TMDB не должен прятать YouTube до закрытия карточки.
+    if (!items.some(item => item.src === 'YouTube')) state.trailers = null;
+    return items;
+  });
+  return state.trailers;
+}
+
 const PANELS = {
   about(p, X) {
     const { inf } = X;
@@ -307,8 +353,9 @@ const PANELS = {
   eps(p, X) {
     const { d, seasons } = X, sObj = seasons.find((s) => s.season == X.cur) || seasons[0], h = S.history.find((x) => String(x.id) === String(d.id)),expanded=String(X.expandedSeason||'')===String(sObj.season),visible=expanded?sObj.episodes:sObj.episodes.slice(0,12),generation=X.episodeRender=(X.episodeRender||0)+1;
     p.innerHTML = `<div class="chips">${seasons.map((s) => `<button class="chip ${s.season == sObj.season ? 'on' : ''}" data-s="${s.season}">Сезон ${s.season}</button>`).join('')}</div>
-      <div class="eps mobile-episode-grid">${visible.map((e) => { const dn = isDone(d.id, sObj.season, e), pct = dn ? 0 : mobileEpisodeProgressPct(d.id, sObj.season, e); return `<button class="ep mobile-episode ${dn ? 'done' : ''} ${h && h.season == sObj.season && h.episode == e ? 'cur' : ''}" data-e="${esc(e)}"><span class="mobile-episode-art"><span class="mobile-episode-play">▶</span>${pct ? `<i style="width:${pct}%"></i>` : ''}</span><span class="mobile-episode-copy"><b>Серия ${esc(e)}</b><small>${dn?'Просмотрено':h && h.season == sObj.season && h.episode == e?'Продолжить':'Смотреть'}</small></span></button>`; }).join('')}</div>${sObj.episodes.length>12?`<button class="ao-episodes-more" data-e-expand aria-expanded="${expanded}">${expanded?'Свернуть серии':'Все серии · '+sObj.episodes.length} <span>${expanded?'↑':'↓'}</span></button>`:''}`;
+      <div class="eps mobile-episode-grid">${visible.map((e) => { const dn = isDone(d.id, sObj.season, e), pct = dn ? 0 : mobileEpisodeProgressPct(d.id, sObj.season, e); return `<button class="ep mobile-episode ${dn ? 'done' : ''} ${h && h.season == sObj.season && h.episode == e ? 'cur' : ''}" data-e="${esc(e)}"><span class="mobile-episode-art"><span class="mobile-episode-play" aria-hidden="true">${ico('play')}</span>${pct ? `<i style="width:${pct}%"></i>` : ''}</span><span class="mobile-episode-copy"><b>Серия ${esc(e)}</b><small>${dn?'Просмотрено':h && h.season == sObj.season && h.episode == e?'Продолжить':'Смотреть'}</small></span></button>`; }).join('')}</div>${sObj.episodes.length>12?`<button class="ao-episodes-more" data-e-expand aria-expanded="${expanded}">${expanded?'Свернуть серии':'Все серии · '+sObj.episodes.length} <span>${expanded?'↑':'↓'}</span></button>`:''}`;
     $('[data-e-expand]',p)?.addEventListener('click',()=>{X.expandedSeason=expanded?'':String(sObj.season);X.tab='';selectTab(X,'eps');if(expanded)p.scrollIntoView({block:'start'});});
+    revealMobileChoice($('.chips [data-s].on',p));
     $$('.chips [data-s]', p).forEach((b) => (b.onclick = () => { X.cur = b.dataset.s; X.expandedSeason=''; X.tab = ''; selectTab(X, 'eps'); }));
     $$('.ep',p).forEach(b => b.onclick = () => {
       const h = S.history.find(x => String(x.id) === String(d.id) && String(x.season) === String(sObj.season) && String(x.episode) === b.dataset.e);
@@ -338,10 +385,9 @@ const PANELS = {
   },
   async trailers(p, X) {
     p.innerHTML = '<div class="spin"></div>';
-    const { d, inf } = X;
-    if (!X.trailers) X.trailers = findTrailers({ name: d.name, origin: d.origin_name || inf.name_eng, year: d.year, tmdb: X.T && X.T.tmdb, kind: X.T && X.T.kind });
-    const list = await X.trailers;
-    if (!alivePg(X.pg) || X.tab !== 'trailers') return;
+    const render = X.trailerRender = Symbol();
+    const list = await detailTrailers(X);
+    if (!alivePg(X.pg) || X.pg._x !== X || X.tab !== 'trailers' || X.trailerRender !== render) return;
     X.trList = list;
     p.innerHTML = list.length ? `<div class="trailers">${list.map((x, i) => `<button class="tr" data-i="${i}"><div class="th"><img loading="lazy" src="${esc(x.thumb)}" alt=""><i>${ico('play')}</i></div><b>${esc(x.title)}</b><small>${esc(x.src)}</small></button>`).join('')}</div>` : '<div class="empty"><h3>Трейлеров пока нет</h3></div>';
     $$('.tr', p).forEach((b) => (b.onclick = () => openTrailer(list[+b.dataset.i])));
@@ -439,7 +485,6 @@ async function detailsEnhance(X) {
   if (!had && T.vote) add(rateChip('tmdb', rateCls(T.vote), T.vote.toFixed(1), 'TMDB'));
   if (!had && T.kind === 'movie') lbRating(T.tmdb).then((o) => { if (o) add(rateChip('lb', rateCls(o.value * 2), o.value.toFixed(1), 'Letterboxd')); }).catch(() => {});
   if (!had) omdbRatings(T.imdb).then((o) => { if (!o) return; if (o.rt) add(rateChip('rt', o.rt >= 60 ? 'hi' : 'lo', o.rt + '%', 'Rotten Tomatoes')); if (o.mc) add(rateChip('mc', o.mc >= 61 ? 'hi' : o.mc >= 40 ? 'mid' : 'lo', o.mc, 'Metacritic')); }).catch(() => {});
-  if (X.tab === 'trailers') { X.tab = ''; selectTab(X, 'trailers'); }   // трейлеры точнее с TMDB-id
   if (X.tab === 'more') { X.tab = ''; selectTab(X, 'more'); }
 }
 
@@ -500,6 +545,14 @@ function openMobileYoutube(id) {
   mobileStartYoutube(state);
 }
 
+window.lumaYoutubeNetworkError = request => {
+  const state = mobileYoutubePage;
+  if (!state || request !== state.request || !mobileYoutubeActive(state) || !['loading','slow'].includes(state.phase)) return;
+  clearTimeout(state.timer); clearInterval(state.sample);
+  state.phase = 'failed';
+  mobileYoutubeStatus(state, 'Не удалось загрузить плеер YouTube. Проверьте подключение и повторите попытку.', true);
+};
+
 window.lumaMobileYoutubeReady = (id, ok, request) => {
   const state = mobileYoutubePage;
   if (!state || state.id !== id || (request && request !== state.request) || state.phase !== 'prepare' || !mobileYoutubeActive(state)) return;
@@ -515,7 +568,7 @@ window.lumaMobileYoutubeReady = (id, ok, request) => {
   frame.allow = 'autoplay; encrypted-media; picture-in-picture';
   frame.allowFullscreen = true;
   frame.onload = () => { if (mobileYoutubeActive(state)) mobileYoutubeMessage(state, { event:'listening' }); };
-  frame.src = `${mobileYoutubeOrigin}/embed/${id}?autoplay=1&playsinline=1&rel=0&enablejsapi=1&origin=${encodeURIComponent(location.origin)}`;
+  frame.src = `${mobileYoutubeOrigin}/embed/${id}?autoplay=1&playsinline=1&rel=0&enablejsapi=1&origin=${encodeURIComponent(location.origin)}&luma_request=${state.request}`;
   state.phase = 'loading';
   state.pg.querySelector('.mobile-youtube-player').replaceChildren(frame);
   mobileYoutubeStatus(state, 'Запускаем видео…');
@@ -524,7 +577,7 @@ window.lumaMobileYoutubeReady = (id, ok, request) => {
     if (!mobileYoutubeActive(state) || !['loading','tap'].includes(state.phase)) return;
     clearInterval(state.sample);
     state.phase = 'slow';
-    mobileYoutubeStatus(state, 'Если видео не началось за 35 секунд, повторите попытку.', true);
+    mobileYoutubeStatus(state, 'YouTube загружает видео дольше обычного. Можно подождать или повторить попытку.', true);
   }, 35000);
 };
 

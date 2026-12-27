@@ -161,4 +161,8 @@ test('a late YouTube preparation callback cannot replace a newer retry', () => {
   assert.equal(f.at('.mobile-youtube-player').child, undefined);
   f.api.window.lumaMobileYoutubeReady(requests[1].id, true, requests[1].request);
   assert.ok(f.at('.mobile-youtube-player').child);
+  f.api.window.lumaYoutubeNetworkError(requests[0].request);
+  assert.equal(f.at('[data-youtube-retry]').classList.contains('hidden'), true);
+  f.api.window.lumaYoutubeNetworkError(requests[1].request);
+  assert.equal(f.at('[data-youtube-retry]').classList.contains('hidden'), false);
 });

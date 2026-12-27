@@ -36,7 +36,7 @@ function npDom() {
     <div class="np-live-error hidden"><span role="status">Канал сейчас недоступен</span><button type="button" class="btn" id="npLiveRetry">Повторить</button></div>
     <div class="np-touch" id="npTouch"></div><div class="np-shade"></div>
     <div class="np-fb l"></div><div class="np-fb r"></div><div class="np-hint hidden"></div>
-    <div class="np-top"><button type="button" class="np-ib" id="npBack" aria-label="Закрыть плеер">${NPI.back}</button><div class="np-title"><b></b><span></span></div><span class="np-live-badge lv hidden" id="npLiveBadge">В эфире</span><button type="button" class="np-ib np-screen" id="npScreen" aria-haspopup="dialog">${NPI.screen} Экран</button></div>
+    <div class="np-top"><button type="button" class="np-ib" id="npBack" aria-label="Закрыть плеер">${NPI.back}</button><div class="np-title"><b></b><span></span></div><span class="np-live-badge lv hidden" id="npLiveBadge">В эфире</span><button type="button" class="watch-trigger vod hidden" id="npSource" aria-haspopup="dialog"></button><button type="button" class="np-ib np-screen" id="npScreen" aria-haspopup="dialog">${NPI.screen} Экран</button></div>
     <div class="np-mid"><button class="np-ib m" id="npPrev" aria-label="Предыдущее">${NPI.prev}</button><button class="np-ib big" id="npToggle" aria-label="Пауза">${NPI.pause}</button><button class="np-ib m" id="npNext" aria-label="Следующее">${NPI.next}</button></div>
     <div class="np-sub"></div>
     <div class="np-skip hidden"><button id="npSkip"><span></span></button></div>
@@ -48,7 +48,8 @@ function npDom() {
       <header class="np-menu-head"><h3 id="npMenuTitle"></h3><button type="button" id="npMenuClose" class="np-ib" aria-label="Закрыть меню">${NPI.close}</button></header>
       <div class="ml" id="npMenuBody"></div>
     </section>`;
-  $('#npBack').onclick = () => npClose();
+  $('#npBack').onclick = () => window.npBack();
+  $('#npSource').onclick = () => mobileWatchMenu(NP.d,NP.season,NP.episode,true);
   const screen = $('#npScreen');
   screen.onclick = () => openMenu('screen', screen);
   NATIVE.npSetScreenMode?.(npScreenMode());
@@ -101,35 +102,30 @@ async function playItem(d, seasons, season, episode, opts = {}) {
   }
   const key = progKey(d.id, season, episode);
   const resume = opts.fromStart ? null : resumeInfo(d.id, season, episode);
-  addHistory(d, season, episode);
+  if (aoResult) addHistory(d,season,episode);
   const token = npOpenVod(d, seasons, season, episode, key, {audioIndex: aoResult ? Number(aoResult.audioIndex) || 0 : null});
   if(aoResult){NP.secs=(aoResult.skips||[]).filter(x=>['op','ed'].includes(x.type)&&Number.isFinite(x.start)&&Number.isFinite(x.end)&&x.start>=0&&x.end>x.start&&x.end-x.start<=300);NATIVE.npStart(JSON.stringify({url:aoResult.url,ua:NP_UA,referer:'https://animeon.cc/',startMs:resume?Math.floor(resume.t*1000):0,subs:[]}));return;}
-  let data;
-  try { data = await npEmbed(d); } catch { if (token === NP.token) npFail('Не удалось получить поток'); return; }
+  NP.pendingWatch = {resolving:true};
+  let target;
+  try { target = await mobileWatchResolve('luma',d,season,episode); }
+  catch (error) { if (token === NP.token) npFail(error.message === 'NO_EPISODE' ? 'Для этой серии нет потока' : 'Не удалось получить поток'); return; }
   if (token !== NP.token) return;
-  NP.data = data;
-  const src = npSource(data, season, episode);
-  if (!src || !src.hls) { npFail('Для этой серии нет потока'); return; }
-  NP.prev = src.prev || null; NP.src = src; NP.secs = (src.sections || []).filter((x) => x.skip);
-  if (NP.prev) { const P = NP.prev; for (let i = 0; i < 4; i++) { const u = P.src.replace('${spriteNum}', P.first + i); if (!sprites.has(u)) { new Image().src = u; sprites.set(u, 1); } } }
-  NP.audioNames = (src.audio && src.audio.names) || [];
-  const subs = (src.cc || []).map((c) => ({ url: c.url, name: c.name, lang: /eng|англ/i.test(c.name) ? 'en' : /рус|rus/i.test(c.name) ? 'ru' : '' }));
   if (resume) toast('Продолжаем с ' + fmtTime(resume.t));
-  // 1080p есть только в DASH (VP9/AV1), HLS сайта отдаёт максимум 720p: DASH берём, если телефон умеет его аппаратно
-  const urls = []; try { if (src.dash && NATIVE.npVp9 && NATIVE.npVp9()) urls.push(src.dash); if (src.dasha && NATIVE.npAv1 && NATIVE.npAv1()) urls.push(src.dasha); } catch {}
-  urls.push(src.hls);
-  NATIVE.npStart(JSON.stringify({ url: urls[0], urls, liftGuard: true, ua: NP_UA, referer: 'https://liftw.ws/', startMs: resume ? Math.floor(resume.t * 1000) : 0, subs }));
+  mobileWatchStart(target,Math.floor((resume?.t || 0)*1000),null,true);
 }
 
 function npOpenVod(d, seasons, season, episode, key, {audioIndex = null, reserve = null} = {}) {
   const token = ++NP.token;
+  if (NP.pendingWatch) clearTimeout(NP.pendingWatch.timer);
   Object.assign(NP, {
     on: true, completed: false, d, seasons, season, episode, key, reserve, tr: null, sourceVideo: false,
+    provider:null, watch:null, pendingWatch:null,
     secs: [], prev: null, src: null, data: null, st: { p: 0, d: 0, pl: false, b: true, w: true },
     lastSave: 0, subApplied: '', scrub: null, skipSec: null, aoAudioIndex: audioIndex, audioNames: [], npSeason: null
   });
   npDom();
   tvClean();
+  $('#npSource').classList.add('hidden');
   const el = $('#np');
   el.classList.remove('hidden');
   document.body.classList.add('np');
@@ -215,7 +211,11 @@ function openEmbed(d, season, episode) {
 }
 function npClose(silent, finished = false) {
   if (!NP.on) return;
-  try { if (!finished && !NP.completed && (!NP.reserve || NP.reserve.started) && NP.st.d > 120000) storeProgress(NP.key, NP.st.p / 1000, NP.st.d / 1000); } catch {}
+  if (typeof sheetEl !== 'undefined' && sheetEl?._watchBack) { sheetEl._onClose = null; closeSheet(); }
+  try { if (!finished && !NP.completed && !NP.pendingWatch && (!NP.reserve || NP.reserve.started) && NP.st.d > 120000) storeProgress(NP.key, NP.st.p / 1000, NP.st.d / 1000); } catch {}
+  if (NP.pendingWatch) clearTimeout(NP.pendingWatch.timer);
+  NP.watch = NP.pendingWatch = NP.provider = null;
+  $('#npSource').classList.add('hidden');
   if (NP.reserve) NATIVE.aoCancelReserve(NP.token);
   if (NP.reserve?.failed) $('#np .np-live-error [role=status]').textContent = 'Канал сейчас недоступен';
   NP.reserve = null;
@@ -227,7 +227,12 @@ function npClose(silent, finished = false) {
   if (typeof refreshAfterPlay === 'function') refreshAfterPlay();
   else if (typeof PG !== 'undefined') PG.at(-1)?._refreshAo?.();
 }
-window.npBack = () => { if (!NP.on) return false; if (NP.menu) { closeMenu(); return true; } npClose(); return true; };
+window.npBack = () => {
+  if (!NP.on) return false;
+  if (NP.menu) { closeMenu(); return true; }
+  if (NP.pendingWatch?.rollback) { mobileWatchAbort('Смена источника отменена'); return true; }
+  npClose(); return true;
+};
 window.npPauseIfPlaying = () => {
   if (NP.reserve?.resolving) NP.reserve.playing = false;
   if (NP.on && NP.st.w) NATIVE.npCmd('pause', 0);
@@ -237,7 +242,8 @@ window.npPauseIfPlaying = () => {
 window.npState = (s) => {
   if (!NP.on) return;
   if (NP.live && !tvLiveState(s)) return;
-  if (NP.reserve?.resolving || NP.reserve?.failed) return;
+  if (NP.reserve?.resolving || NP.reserve?.failed || NP.pendingWatch?.resolving) return;
+  if (NP.pendingWatch?.ready && !s.b && !mobileWatchCommit(s)) return;
   NP.st = s;
   const p = s.p / 1000, d = s.d / 1000;
   if (NP.completed && s.pl && d > 0 && p < d - 45) NP.completed = false;
@@ -248,12 +254,20 @@ window.npState = (s) => {
   }
   const pb = $('#npToggle'); pb.setAttribute('aria-label', s.w ? 'Пауза' : 'Воспроизвести'); const html = s.w ? NPI.pause : NPI.play; if (pb.dataset.i !== (s.w ? 'p' : 'q')) { pb.innerHTML = html; pb.dataset.i = s.w ? 'p' : 'q'; }
   npSkipCheck(p);
-  if (!NP.completed && (!NP.reserve || NP.reserve.started) && Date.now() - NP.lastSave > 5000 && d > 120 && s.p > 3000) { NP.lastSave = Date.now(); storeProgress(NP.key, p, d); }
+  if (!NP.pendingWatch && !NP.completed && (!NP.reserve || NP.reserve.started) && Date.now() - NP.lastSave > 5000 && d > 120 && s.p > 3000) { NP.lastSave = Date.now(); storeProgress(NP.key, p, d); }
 };
 window.npEvent = (ev, msg) => {
   if (!NP.on) return;
   if (NP.live) { tvEvent(ev, msg); return; }
-  if (NP.reserve?.resolving || NP.reserve?.failed) return;
+  if (NP.reserve?.resolving || NP.reserve?.failed || NP.pendingWatch?.resolving) return;
+  if (NP.pendingWatch) {
+    if (ev === 'ready') NP.pendingWatch.ready = true;
+    if (ev === 'ended' || ev === 'error' || ev === 'promoVerificationError') {
+      const blocked = ev === 'promoVerificationError';
+      mobileWatchAbort(blocked ? 'Не удалось проверить этот поток.' : 'Не удалось открыть видео',blocked);
+      return;
+    }
+  }
   if (ev === 'firstFrame' && NP.reserve && !NP.reserve.started) {
     NP.reserve.started = true;
     const { choice } = NP.reserve;
@@ -297,7 +311,7 @@ function npNext(dir, finished = false) {
   const l = npList(); const i = l.findIndex(([s, e]) => String(s) === String(NP.season) && String(e) === String(NP.episode));
   if (i < 0) return false;
   const n = l[i + dir]; if (!n) return false;
-  try { if (!finished && !NP.reserve && !NP.completed && NP.st.d > 120000) storeProgress(NP.key, NP.st.p / 1000, NP.st.d / 1000); } catch {}
+  try { if (!finished && !NP.pendingWatch && !NP.reserve && !NP.completed && NP.st.d > 120000) storeProgress(NP.key, NP.st.p / 1000, NP.st.d / 1000); } catch {}
   npPlayEpisode(n[0],n[1]); return true;
 }
 function npPlayEpisode(season, episode) {
@@ -531,10 +545,11 @@ function renderMenu() {
   } else if (NP.menu === 'eps') {
     title = 'Серии';
     const cur = NP.npSeason || NP.season, sObj = NP.seasons.find((s) => String(s.season) === String(cur)) || NP.seasons[0];
-    html = `<div class="mch">${NP.seasons.map((s) => `<button class="${s.season == sObj.season ? 'on' : ''}" data-nseason="${s.season}">Сезон ${s.season}</button>`).join('')}</div><div class="meps">${sObj.episodes.map((e) => `<button class="${String(e) === String(NP.episode) && String(sObj.season) === String(NP.season) ? 'cur' : ''} ${isDone(NP.d.id, sObj.season, e) ? 'done' : ''}" data-nep="${e}" data-nsn="${sObj.season}">${e}</button>`).join('')}</div>`;
+    html = `<div class="mch">${NP.seasons.map((s) => `<button class="${s.season == sObj.season ? 'on' : ''}" data-nseason="${s.season}" aria-pressed="${s.season == sObj.season}">Сезон ${s.season}</button>`).join('')}</div><div class="meps">${sObj.episodes.map((e) => `<button class="${String(e) === String(NP.episode) && String(sObj.season) === String(NP.season) ? 'cur' : ''} ${isDone(NP.d.id, sObj.season, e) ? 'done' : ''}" data-nep="${e}" data-nsn="${sObj.season}">${e}</button>`).join('')}</div>`;
   }
   heading.textContent = title;
   body.innerHTML = html;
+  if (NP.menu === 'eps') revealMobileChoice($('.mch .on',body));
 }
 function onMenuClick(e) {
   const el = e.target.closest('button'); if (!el) return;
