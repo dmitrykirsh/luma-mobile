@@ -275,6 +275,7 @@ async function tvPlay(ch, srcIdx = 0, fresh = true, tries = 0) {
   if (replace) { try { NATIVE.npStop(); } catch {} }
   if (fresh) { tvX().tvLast = ch.id; const st = tvStats(); const s = (st[ch.id] = st[ch.id] || { n: 0, t: 0, last: 0, name: '' }); s.last = Math.max(Date.now(), Number(s.last || 0) + 1); s.n++; s.name = ch.name; save(); }
   npDom();
+  if (!replace) $('.np-chips').scrollLeft = 0;
   const el = $('#np'); el.classList.remove('hidden'); el.classList.add('live'); document.body.classList.add('np'); document.documentElement.classList.add('np');
   npApplySubSize(); npSubLast = null; window.npCue('');
   try { NATIVE.playerMode(true); } catch {}

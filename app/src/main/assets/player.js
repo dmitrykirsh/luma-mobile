@@ -127,6 +127,7 @@ function npOpenVod(d, seasons, season, episode, key, {audioIndex = null, reserve
   tvClean();
   $('#npSource').classList.add('hidden');
   const el = $('#np');
+  $('.np-chips',el).scrollLeft = 0;
   el.classList.remove('hidden');
   document.body.classList.add('np');
   document.documentElement.classList.add('np');
@@ -537,7 +538,12 @@ function renderMenu() {
     html = NP_SPEEDS.map((x) => row(x === 1 ? 'Обычная' : x + '×', Math.abs((tr.speed || 1) - x) < 0.01, `data-nspeed="${x}"`)).join('');
   } else if (NP.menu === 'processing') {
     title = 'Динамика звука';
-    html = row('Выравнивание громкости', !!npPrefs().cinemaNight, `data-nnight="${npPrefs().cinemaNight ? 0 : 1}" role="switch" aria-checked="${!!npPrefs().cinemaNight}"`, 'Делает тихие и громкие моменты ближе по уровню') + '<h4>Усиление</h4>' + [100,125,150,175,200].map(v=>row(v+'%', (Number(npPrefs().cinemaBoost)||1)*100===v, `data-nboost="${v}"`)).join('');
+    const night = !!npPrefs().cinemaNight;
+    html = `<button type="button" class="mr np-night" data-nnight="${night ? 0 : 1}"
+      role="switch" aria-checked="${night}" aria-labelledby="npNightTitle" aria-describedby="npNightHint">
+      <span id="npNightTitle">Выравнивание громкости</span><i aria-hidden="true" class="mobile-setting-switch"></i>
+      <small id="npNightHint">Уменьшает разницу между тихими и громкими звуками.</small>
+    </button><h4>Усиление</h4>` + [100,125,150,175,200].map(v=>row(v+'%', (Number(npPrefs().cinemaBoost)||1)*100===v, `data-nboost="${v}"`)).join('');
   } else if (NP.menu === 'screen') {
     title = 'Экран';
     const active = npScreenMode();
@@ -553,8 +559,17 @@ function renderMenu() {
 }
 function onMenuClick(e) {
   const el = e.target.closest('button'); if (!el) return;
-  if (el.dataset.nnight !== undefined) { npPrefs().cinemaNight=el.dataset.nnight==='1'; NATIVE.npCmd('cinemaNight',npPrefs().cinemaNight?1:0); save(true); renderMenu(); return; }
-  if (el.dataset.nboost !== undefined) { npPrefs().cinemaBoost=Number(el.dataset.nboost)/100; NATIVE.npCmd('cinemaBoost',npPrefs().cinemaBoost); save(true); renderMenu(); return; }
+  if (el.dataset.nnight !== undefined || el.dataset.nboost !== undefined) {
+    const night = el.dataset.nnight !== undefined;
+    const key = night ? 'cinemaNight' : 'cinemaBoost';
+    const value = night ? el.dataset.nnight === '1' : Number(el.dataset.nboost) / 100;
+    npPrefs()[key] = value;
+    NATIVE.npCmd(key, Number(value));
+    save(true);
+    renderMenu();
+    $(night ? '[data-nnight]' : `[data-nboost="${el.dataset.nboost}"]`)?.focus({preventScroll:true});
+    return;
+  }
   const screenMode = el.dataset.nscreen;
   if (screenMode && NP.menu === 'screen') {
     if (!NP_SCREEN_MODES.some(([mode]) => mode === screenMode)) return;
@@ -586,7 +601,7 @@ function onMenuClick(e) {
     if (!el.disabled) { closeMenu(); tvSelectSource(Number(el.dataset.tvsource)); }
     return;
   }
-  if (el.dataset.nsize) { npPrefs().subSize = el.dataset.nsize; save(); npApplySubSize(); renderMenu(); return; }
+  if (el.dataset.nsize) { npPrefs().subSize = el.dataset.nsize; save(); npApplySubSize(); renderMenu(); $(`[data-nsize="${el.dataset.nsize}"]`)?.focus({preventScroll:true}); return; }
   if (el.dataset.nsel) {
     NATIVE.npSelect(el.dataset.nsel, +el.dataset.g, +el.dataset.t);
     if (el.dataset.nsel === 'audio') npPrefs().audio = el.dataset.pref;
@@ -594,7 +609,7 @@ function onMenuClick(e) {
     save(); setTimeout(() => { closeMenu(); npPaintChips(); }, 150); return;
   }
   if (el.dataset.nspeed) { NATIVE.npCmd('speed', +el.dataset.nspeed); setTimeout(() => { closeMenu(); npPaintChips(); }, 150); return; }
-  if (el.dataset.nseason) { NP.npSeason = el.dataset.nseason; renderMenu(); return; }
+  if (el.dataset.nseason) { NP.npSeason = el.dataset.nseason; renderMenu(); $('.mch .on')?.focus({preventScroll:true}); return; }
   if (el.dataset.nep) { const sn = el.dataset.nsn, ep = el.dataset.nep; NP.npSeason = null; closeMenu(); try { if (!NP.reserve && !NP.completed && NP.st.d > 120000) storeProgress(NP.key, NP.st.p / 1000, NP.st.d / 1000); } catch {} npPlayEpisode(sn,ep); }
 }
 
@@ -610,6 +625,7 @@ async function playTrailer(t) {
   $('#np .np-load').classList.remove('hidden');
   $('#np .np-title b').textContent = t.title; $('#np .np-title span').textContent = 'Трейлер';
   $('#npPrev').classList.add('hidden'); $('#npNext').classList.add('hidden'); $('.np-chips [data-m=eps]').classList.add('hidden');
+  $('.np-chips').scrollLeft = 0;
   closeMenu(); npUi(5000);
   try {
     const r = await fetch(tvPx(`https://rutube.ru/api/play/options/${t.id}/?no_404=true&referer=${encodeURIComponent('https://rutube.ru')}`, NP_UA, 'https://rutube.ru/', true));

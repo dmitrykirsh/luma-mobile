@@ -48,7 +48,7 @@ window.lumaAnimeOnLogin = raw => {let result={};try{result=JSON.parse(raw);}catc
 function keyDlg(name) {
   const K = KEYS[name];
   const s = openSheet(`<h3>Ключ ${esc(K.name)}</h3><p class="sub">${esc(K.use)}</p><div class="help">${K.help}</div>
-    <input id="kin" type="text" placeholder="Вставьте или введите ключ" autocomplete="off" autocapitalize="off" spellcheck="false" value="${esc((S.secrets && S.secrets[name]) || '')}"><div class="derr" id="kerr"></div>
+    <input id="kin" aria-label="Ключ ${esc(K.name)}" type="text" placeholder="Вставьте или введите ключ" autocomplete="off" autocapitalize="off" spellcheck="false" value="${esc((S.secrets && S.secrets[name]) || '')}"><div class="derr" id="kerr"></div>
     <div class="dbtns"><button class="btn primary" id="kok">Проверить и сохранить</button>${(S.secrets && S.secrets[name]) ? '<button class="btn" id="kdel">Удалить</button>' : ''}</div>`);
   $('#kok', s).onclick = async () => {
     const key = $('#kin', s).value.trim(), err = $('#kerr', s);
@@ -236,7 +236,7 @@ function sendTo(i) {
   };
   // компьютер сам спросит наш код; телефон или ТВ код не спрашивают, поэтому его вводим здесь (он показан на экране того устройства)
   if (p.app !== 'luma-tv') { go(SY.code); return; }
-  const sh = openSheet(`<h3>Код устройства «${esc(p.name)}»</h3><p class="sub">Введите 4 цифры с экрана этого устройства (раздел «Синхронизация»).</p><input id="scode" inputmode="numeric" maxlength="4" placeholder="0000" autocomplete="off"><div class="dbtns"><button class="btn primary" id="sgo">Подключить</button></div>`);
+  const sh = openSheet(`<h3>Код устройства «${esc(p.name)}»</h3><p class="sub">Введите 4 цифры с экрана этого устройства (раздел «Синхронизация»).</p><input id="scode" aria-label="Код устройства" inputmode="numeric" maxlength="4" placeholder="0000" autocomplete="off"><div class="dbtns"><button class="btn primary" id="sgo">Подключить</button></div>`);
   $('#sgo', sh).onclick = () => { const c = $('#scode', sh).value.trim(); if (!/^\d{4}$/.test(c)) { $('#scode', sh).focus(); return; } closeSheet(); go(c); };
   setTimeout(() => $('#scode', sh).focus(), 300);
 }

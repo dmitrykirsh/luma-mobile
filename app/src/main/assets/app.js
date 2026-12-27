@@ -285,7 +285,7 @@ async function renderHome(t) {
   load('rSer',{cat:'series',last:true},2);
   load('rTop',{cat:'films',sort:'kp'});
   load('rCar',{cat:'cartoons,cartoon_series'});
-  aoMobileCatalog({sort:'popular'}).then(result => { if (alive(t)) fillRow('rAni',(result.items || []).filter(mobileReleasedPoster)); }).catch(() => {});
+  aoMobileCatalog({sort:'votes'}).then(result => { if (alive(t)) fillRow('rAni',(result.items || []).filter(mobileReleasedPoster)); }).catch(() => {});
   // баннер: тренды TMDB; при сбое — новинки каталога
   (async () => {
     let items = null;

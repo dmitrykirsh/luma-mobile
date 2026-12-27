@@ -30,7 +30,7 @@
 .mobile-mine-head + .mobile-mine-tabs { margin-bottom: 14px; }
 .mobile-mine-tabs .chip { min-height: var(--tap); border-radius: 10px; }
 .mobile-mine-tabs .chip.on { border-color: #ff8daa55; background: #30232c; color: #ffcedc; }
-.mobile-library-menu { min-width: 40px; min-height: 40px; }
+.mobile-library-menu { min-width: var(--tap); min-height: var(--tap); }
 .mobile-library-grid { grid-template-columns: repeat(2,minmax(0,1fr)); gap: 18px 12px; }
 @media (min-width:520px) { .mobile-library-grid { grid-template-columns: repeat(auto-fill,minmax(145px,1fr)); } }
 .mobile-library-grid .card > b { font-size: 14px; line-height: 1.3; }
@@ -85,7 +85,10 @@
 .mobile-home-upcoming-card { flex: 0 0 112px; }
 .mobile-home-upcoming-card .card { width: 100%; }
 .mobile-home-upcoming-card > span { color: #b9bdc9; font-size: 11px; }
-@media (max-width:359px) { .mobile-home-activity span { display: none; } }
+@media (max-width:359px) {
+  .mobile-home-activity { min-width: var(--tap); justify-content: center; }
+  .mobile-home-activity span { display: none; }
+}
 @media (orientation:landscape) {
   .mobile-home #heroBox .hb, .mobile-home #heroBox .sk.hs { height: clamp(145px, 21vw, 230px); }
   .mobile-home .hb h3 { font-size: 19px; }
@@ -128,6 +131,8 @@
   font: 500 13px/1.45 var(--body);
 }
 .mobile-sync-card strong { color: var(--text); }
+.mobile-sync-page .li > div, .mobile-sync-page .sy-st { min-width: 0; overflow-wrap: anywhere; }
+.mobile-sync-page .li > svg { flex: none; }
 .mobile-sync-account { display: grid; grid-template-columns: auto minmax(0,1fr); gap: 6px 10px; align-items: center; }
 .mobile-sync-account strong, .mobile-sync-account div span { display: block; overflow-wrap: anywhere; }
 .mobile-sync-account div strong { font-size: 15px; }
@@ -173,5 +178,7 @@
 .mobile-premiere-form input { flex: 1; min-width: 0; padding: 8px 12px; border: 1px solid var(--line); border-radius: 10px; background: var(--surface); color: var(--text); font: inherit; }
 .mobile-premiere-form input:focus { outline: 2px solid var(--focus-ring); outline-offset: -1px; }
 .mobile-tv-program-overline { color: var(--muted); font-size: 12px; }
-.mobile-reminder-item { display: flex; justify-content: space-between; gap: 12px; width: 100%; min-height: var(--tap); padding: 10px 2px; border-bottom: 1px solid var(--line); }
+.mobile-reminder-item { display: flex; justify-content: space-between; gap: 12px; width: 100%; min-height: var(--tap); padding: 10px 12px; border-bottom: 1px solid var(--line); }
+.mobile-reminder-item span { min-width: 0; overflow-wrap: anywhere; }
+.mobile-reminder-item i { flex: none; }
 .mobile-reminder-item small { display: block; color: var(--muted); }

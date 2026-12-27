@@ -505,20 +505,40 @@ function mobileYoutubeMessage(state, data) {
   state.frame?.contentWindow?.postMessage(JSON.stringify({ ...data, id:'mobileYoutubeFrame', channel:'widget' }), mobileYoutubeOrigin);
 }
 
-function mobileStartYoutube(state) {
+function mobileYoutubeFailed(state, message, transient = true) {
+  if (!mobileYoutubeActive(state) || state.phase === 'failed') return;
+  clearTimeout(state.timer); clearInterval(state.sample);
+  if (transient && state.phase !== 'tap' && state.profiles?.next()) {
+    mobileStartYoutube(state, true);
+    return;
+  }
+  state.phase = 'failed';
+  NATIVE?.clearYoutubeEmbed?.();
+  mobileYoutubeStatus(state, message, true);
+}
+
+function mobileStartYoutube(state, advance = false) {
+  if (!mobileYoutubeActive(state)) return;
+  if (!advance) state.profiles = window.lumaYoutubeProfiles?.();
+  const { id, profiles } = state;
+  const request = ++mobileYoutubeSequence;
   clearTimeout(state.timer); clearInterval(state.sample);
   state.frame?.remove();
-  Object.assign(state, { frame:null, phase:'prepare', subscribed:false, playerState:null, currentTime:0, request:++mobileYoutubeSequence });
-  mobileYoutubeStatus(state, 'Подключаем YouTube…');
+  Object.assign(state, { frame:null, phase:'prepare', subscribed:false, playerState:null, currentTime:0,
+    request, profile:profiles?.current ?? 0 });
+  state.connectText = profiles?.attempt > 1
+    ? `Проверяем другое подключение · ${profiles.attempt} из ${profiles.count}` : '';
+  mobileYoutubeStatus(state, state.connectText || 'Подключаем YouTube…');
   state.timer = setTimeout(() => {
-    if (!mobileYoutubeActive(state) || state.phase !== 'prepare') return;
-    state.phase = 'failed';
-    NATIVE?.clearYoutubeEmbed?.();
-    mobileYoutubeStatus(state, 'YouTube не подключился за 8 секунд.', true);
-  }, 8000);
-  if (NATIVE?.prepareYoutubeTrailer) NATIVE.prepareYoutubeTrailer(state.id, state.request);
-  else if (NATIVE?.prepareYoutubeEmbed) NATIVE.prepareYoutubeEmbed(state.id);
-  else window.lumaMobileYoutubeReady(state.id, false);
+    if (request === state.request && state.phase === 'prepare')
+      mobileYoutubeFailed(state, 'Не удалось подключить YouTube.');
+  }, profiles?.timeout(8000) ?? 8000);
+  try {
+    if (profiles) NATIVE.prepareYoutubeProfile(id, request, state.profile);
+    else if (NATIVE?.prepareYoutubeTrailer) NATIVE.prepareYoutubeTrailer(id, request);
+    else if (NATIVE?.prepareYoutubeEmbed) NATIVE.prepareYoutubeEmbed(id);
+    else window.lumaMobileYoutubeReady(id, false, request);
+  } catch { window.lumaMobileYoutubeReady(id, false, request); }
 }
 
 function openMobileYoutube(id) {
@@ -548,37 +568,42 @@ function openMobileYoutube(id) {
 window.lumaYoutubeNetworkError = request => {
   const state = mobileYoutubePage;
   if (!state || request !== state.request || !mobileYoutubeActive(state) || !['loading','slow'].includes(state.phase)) return;
-  clearTimeout(state.timer); clearInterval(state.sample);
-  state.phase = 'failed';
-  mobileYoutubeStatus(state, 'Не удалось загрузить плеер YouTube. Проверьте подключение и повторите попытку.', true);
+  mobileYoutubeFailed(state, 'Не удалось загрузить плеер YouTube. Проверьте подключение и повторите попытку.');
 };
 
 window.lumaMobileYoutubeReady = (id, ok, request) => {
   const state = mobileYoutubePage;
-  if (!state || state.id !== id || (request && request !== state.request) || state.phase !== 'prepare' || !mobileYoutubeActive(state)) return;
+  if (!state || state.id !== id || ((state.profiles || request) && request !== state.request) || state.phase !== 'prepare' || !mobileYoutubeActive(state)) return;
   clearTimeout(state.timer);
-  if (!ok) {
-    state.phase = 'failed';
-    mobileYoutubeStatus(state, 'Не удалось подключить YouTube.', true);
-    return;
-  }
+  if (!ok) return mobileYoutubeFailed(state, 'Не удалось подключить YouTube.');
   const frame = state.frame = document.createElement('iframe');
   frame.id = 'mobileYoutubeFrame';
   frame.title = 'YouTube';
   frame.allow = 'autoplay; encrypted-media; picture-in-picture';
   frame.allowFullscreen = true;
-  frame.onload = () => { if (mobileYoutubeActive(state)) mobileYoutubeMessage(state, { event:'listening' }); };
+  frame.onload = () => {
+    if (mobileYoutubeActive(state) && state.frame === frame && state.phase !== 'failed')
+      mobileYoutubeMessage(state, { event:'listening' });
+  };
   frame.src = `${mobileYoutubeOrigin}/embed/${id}?autoplay=1&playsinline=1&rel=0&enablejsapi=1&origin=${encodeURIComponent(location.origin)}&luma_request=${state.request}`;
   state.phase = 'loading';
   state.pg.querySelector('.mobile-youtube-player').replaceChildren(frame);
-  mobileYoutubeStatus(state, 'Запускаем видео…');
+  mobileYoutubeStatus(state, state.connectText || 'Запускаем видео…');
   state.sample = setInterval(() => mobileYoutubeMessage(state, { event:'listening' }), 500);
   state.timer = setTimeout(() => {
-    if (!mobileYoutubeActive(state) || !['loading','tap'].includes(state.phase)) return;
+    if (!mobileYoutubeActive(state) || state.phase !== 'loading' || frame !== state.frame) return;
+    if (document.hidden) return mobileYoutubeFailed(state, 'Запуск видео приостановлен.', false);
+    if (state.playerState === 2) {
+      state.phase = 'tap';
+      clearInterval(state.sample);
+      mobileYoutubeStatus(state, 'Нажмите воспроизведение в плеере.');
+      return;
+    }
+    if (state.profiles) return mobileYoutubeFailed(state, 'YouTube не начал воспроизведение. Повторите попытку.');
     clearInterval(state.sample);
     state.phase = 'slow';
     mobileYoutubeStatus(state, 'YouTube загружает видео дольше обычного. Можно подождать или повторить попытку.', true);
-  }, 35000);
+  }, state.profiles?.timeout(12000) ?? 35000);
 };
 
 window.addEventListener('message', event => {
@@ -597,13 +622,12 @@ window.addEventListener('message', event => {
     }
   }
   if (data?.event === 'onError') {
-    clearTimeout(state.timer); clearInterval(state.sample);
-    state.phase = 'failed';
-    mobileYoutubeStatus(state, 'YouTube не смог воспроизвести видео.', true);
+    mobileYoutubeFailed(state, 'YouTube не смог воспроизвести видео.', Number(data.info) === 5);
     return;
   }
   if (data?.event === 'onAutoplayBlocked' && state.phase === 'loading') {
     state.phase = 'tap';
+    clearTimeout(state.timer); clearInterval(state.sample);
     mobileYoutubeStatus(state, 'Нажмите воспроизведение в плеере.');
   }
   if (data?.event === 'onStateChange' && Number.isInteger(data.info)) state.playerState = data.info;
@@ -611,7 +635,8 @@ window.addEventListener('message', event => {
     if (Number.isInteger(data.info?.playerState)) state.playerState = data.info.playerState;
     if (Number.isFinite(data.info?.currentTime)) state.currentTime = data.info.currentTime;
   }
-  if (state.phase !== 'ready' && state.playerState === 1 && state.currentTime > 0.2) {
+  if (state.phase !== 'ready' && state.playerState === 1 && state.currentTime > 0.2
+      && (!state.profiles || state.profiles.playing(state.currentTime))) {
     clearTimeout(state.timer); clearInterval(state.sample);
     state.phase = 'ready';
     mobileYoutubeStatus(state, '');
@@ -619,7 +644,11 @@ window.addEventListener('message', event => {
 });
 
 window.lumaYoutubePause = () => {
-  if (mobileYoutubePage) mobileYoutubeMessage(mobileYoutubePage, {event:'command',func:'pauseVideo',args:[]});
+  const state = mobileYoutubePage;
+  if (!state || !mobileYoutubeActive(state)) return;
+  if (state.phase === 'prepare' || state.phase === 'loading') {
+    mobileYoutubeFailed(state, 'Запуск видео приостановлен.', false);
+  } else mobileYoutubeMessage(state, {event:'command',func:'pauseVideo',args:[]});
 };
 function openTrailer(t) {
   if (t.src === 'YouTube') { openMobileYoutube(t.id); return; }

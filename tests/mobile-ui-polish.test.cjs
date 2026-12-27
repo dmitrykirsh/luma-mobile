@@ -35,3 +35,34 @@ test('TMDB country labels use the Russian region and keep the original name if t
   delete ctx.tvRegion;
   assert.deepEqual(await get(),countries.map(c=>c.name));
 });
+
+test('stacked pages isolate the previous page’s sticky toolbar and positioned cards',()=>{
+  const css = fs.readFileSync('app/src/main/assets/style.css','utf8');
+  assert.match(css, /\.pg\s*\{[^}]*isolation:\s*isolate\b/);
+});
+
+test('audio dynamics keeps the switch label separate from its explanation and restores the selected control',()=>{
+  const prefs = {}, calls = [], focused = [], body = {}, title = {};
+  const ctx = vm.createContext({
+    NP:{menu:'processing'}, npPrefs:()=>prefs, NPI:{check:'✓'},
+    NATIVE:{npTracks:()=> '{}',npCmd:(...args)=>calls.push(args)},
+    esc:String,save:()=>{},
+    $:s=>s==='#npMenuBody'?body:s==='#npMenuTitle'?title:{focus:()=>focused.push(s)}
+  });
+  vm.runInContext(source('player','function renderMenu(')+'\n'+source('player','function onMenuClick('),ctx);
+  ctx.renderMenu();
+  assert.equal(title.textContent,'Динамика звука');
+  assert.match(body.innerHTML,/aria-checked="false" aria-labelledby="npNightTitle" aria-describedby="npNightHint"/);
+  assert.match(body.innerHTML,/<span id="npNightTitle">Выравнивание громкости<\/span>/);
+  assert.match(body.innerHTML,/<small id="npNightHint">/);
+  assert.equal((body.innerHTML.match(/data-nboost=/g)||[]).length,5);
+  const click=dataset=>ctx.onMenuClick({target:{closest:()=>({dataset})}});
+  click({nnight:'1'});
+  assert.match(body.innerHTML,/aria-checked="true"/);
+  click({nboost:'175'});
+  click({nnight:'0'});
+  assert.deepEqual(calls,[['cinemaNight',1],['cinemaBoost',1.75],['cinemaNight',0]]);
+  assert.deepEqual(focused,['[data-nnight]','[data-nboost="175"]','[data-nnight]']);
+  assert.equal(prefs.cinemaNight,false);
+  assert.equal(prefs.cinemaBoost,1.75);
+});

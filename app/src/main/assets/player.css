@@ -47,7 +47,7 @@ body.np #app,body.np #pages{visibility:hidden}
 .np-chips::-webkit-scrollbar{display:none}
 .np-chips button{flex:none;min-height:44px;padding:0 12px;border-radius:10px;background:rgba(24,26,32,.88);border:1px solid var(--line);font:600 13px var(--body);display:flex;align-items:center;gap:6px;white-space:nowrap;transition:background .18s,transform .18s var(--ease)}
 .np-chips button:active{transform:scale(.95)}
-.np-chips em{font-style:normal;font-weight:500;color:var(--muted)}
+.np-chips em{font-style:normal;font-weight:500;color:var(--muted);max-width:min(38vw,210px);overflow:hidden;text-overflow:ellipsis}
 .np-chips [aria-pressed=true]{color:#ff8daa}
 .np-sub{position:absolute;left:9%;right:9%;bottom:calc(var(--sab) + 26px);z-index:3;text-align:center;pointer-events:none;opacity:0;transition:bottom .45s var(--ease),opacity .15s;--npsz:21px}
 #np[data-sub="s"] .np-sub{--npsz:17px}
@@ -81,8 +81,15 @@ body.np #app,body.np #pages{visibility:hidden}
 .np-menu .mr:active{background:rgba(248,249,250,.1)}
 .np-menu .mr i{flex:none;width:18px;height:18px;font-style:normal;color:#ff8daa}
 .np-menu .mr i svg{width:18px;height:18px;stroke-width:2.4}
-.np-menu .mr span{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.np-menu .mr span{flex:1;min-width:0;white-space:normal;overflow-wrap:anywhere;line-height:1.35}
 .np-menu .mr small{color:var(--muted);font-size:12px}
+.np-menu .mr.np-night{display:grid;grid-template-columns:minmax(0,1fr) 32px;gap:4px 8px;background:var(--surface-2)}
+.np-night #npNightTitle{font-weight:650}
+.np-night #npNightHint{grid-column:1/-1;line-height:1.35;text-wrap:balance}
+.np-menu .np-night i{width:32px}
+.np-menu .np-night[aria-checked=true] i{background:#bf3459}
+.np-menu .np-night[aria-checked=true] i::after{left:17px}
+.np-menu .np-night + h4{margin-top:10px}
 .np-menu .mr.on{font-weight:650;background:var(--surface-2)}
 .np-menu .mr:disabled{opacity:1}
 .np-menu .tv-source-option span,.np-menu .tv-channel-option span{display:grid;gap:3px}
@@ -110,7 +117,7 @@ body.np #app,body.np #pages{visibility:hidden}
 #np.live .np-bot{padding-bottom:6px}
 .tp{display:grid;grid-template-columns:82px minmax(0,1fr);gap:8px;padding:9px 8px;border-radius:10px;font:500 14px/1.35 var(--body);color:var(--muted)}
 .tp span{font-size:12px;font-variant-numeric:tabular-nums}
-.tp b{font-weight:500;color:var(--text)}
+.tp b{font-weight:500;color:var(--text);overflow-wrap:anywhere}
 .tp.now{background:var(--surface-2)}
 .tp.now b{color:var(--text);font-weight:650}
 .tp small{display:block;margin-top:3px;color:#ff8daa;font-size:11px}
@@ -122,6 +129,15 @@ body.np #app,body.np #pages{visibility:hidden}
 
 #npSource{background:rgba(24,26,32,.88);border-color:#ffffff30}
 #npSource .watch-brand svg{stroke:none}
+#np .np-sub{overflow-wrap:anywhere;padding-inline:.5em}
+#np.ui .np-sub.on:has(+ .np-skip:not(.hidden)){bottom:calc(var(--sab) + 205px)}
+@media(orientation:landscape) and (max-height:520px){
+  #np.ui:has(.np-sub.on) .np-mid{top:calc(var(--sat) + 90px)}
+  #np.ui .np-sub.on{left:5%;right:5%;font-size:16px}
+  #np.ui .np-sub.on span{font-size:min(var(--npsz),5dvh);line-height:1.25}
+  #np.ui .np-sub.on:has(+ .np-skip:not(.hidden)){bottom:calc(var(--sab) + 126px)}
+  #np.ui .np-sub.on + .np-skip{bottom:auto;top:calc(var(--sat) + 68px)}
+}
 @media(max-width:560px){
   #np .np-top:has(#npSource:not(.hidden)){gap:6px}
   #npSource span{display:none}
